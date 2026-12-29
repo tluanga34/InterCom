@@ -1,0 +1,51 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+
+# Backend: Node.js, SQLite, LiveKit
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+/backend/data/
+/backend/bin/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Android: Gradle, Kotlin
+.gradle/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+/android-client/build/
+/android-client/*/build/
+local.properties
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+!gradle/wrapper/gradle-wrapper.jar
+
+# Voice test logs pulled from phones
+voice-test*.csv
+
+# Editors and operating systems
+.idea/
+*.iml
+.vscode/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+Desktop.ini
