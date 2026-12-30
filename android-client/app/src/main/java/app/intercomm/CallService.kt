@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -28,6 +30,8 @@ import io.livekit.android.room.Room
 import io.livekit.android.room.participant.Participant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +45,11 @@ import kotlinx.coroutines.launch
 data class Person(val id: String, val name: String, val micOn: Boolean, val talking: Boolean)
 
 data class CallState(
+    /** The chat whose call this is. */
+    val chat: String = "",
     val inCall: Boolean = false,
+    /** A private call that hasn't been answered. */
+    val ringing: Boolean = false,
     val connected: Boolean = false,
     /** What is happening while not connected, or why the last call ended. */
     val status: String = "",
@@ -51,7 +59,9 @@ data class CallState(
     val speakerOn: Boolean = false,
     val me: Person? = null,
     val others: List<Person> = emptyList(),
-)
+) {
+    val isPrivate get() = chat.startsWith("crew:")
+}
 
 /** Keeps the call connected with the screen off, until the crew member leaves it. */
 class CallService : LifecycleService() {
@@ -59,8 +69,10 @@ class CallService : LifecycleService() {
     private lateinit var log: TestLog
     private lateinit var audio: AudioSwitchHandler
     private lateinit var wakeLock: PowerManager.WakeLock
+    private lateinit var earLock: PowerManager.WakeLock
     private lateinit var wifiLock: WifiManager.WifiLock
     private var started = false
+    private var connection: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +86,8 @@ class CallService : LifecycleService() {
         }
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "intercomm:call")
+        earLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "intercomm:ear")
         @Suppress("DEPRECATION")
         val mode = if (Build.VERSION.SDK_INT >= 34) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         else WifiManager.WIFI_MODE_FULL_HIGH_PERF
@@ -86,15 +100,20 @@ class CallService : LifecycleService() {
             ACTION_LEAVE -> stopSelf()
             ACTION_TOGGLE_MIC -> toggleMic()
             ACTION_TOGGLE_SPEAKER -> toggleSpeaker()
-            else -> begin()
+            else -> intent?.getStringExtra(EXTRA_CHAT)?.let(::begin)
         }
         // Android won't let a restarted service use the microphone, so don't ask for a restart.
         return START_NOT_STICKY
     }
 
     @SuppressLint("WakelockTimeout") // Held for the whole call and released in onDestroy.
-    private fun begin() {
-        if (started) return
+    private fun begin(chat: String) {
+        if (started && chat == state.value.chat) return
+        val before = mutableState.value
+        mutableState.value = CallState(chat = chat, inCall = true, status = "Connecting").let {
+            // Group calls start muted.
+            if (it.isPrivate) it.copy(micOn = true, ringing = PrivateCalls.ring.value?.isIncoming != true) else it
+        }
         try {
             createChannel()
             ServiceCompat.startForeground(
@@ -102,18 +121,26 @@ class CallService : LifecycleService() {
             )
         } catch (e: Exception) { // Not visible, or the microphone permission is missing.
             log.add("start_refused", e.toString())
-            mutableState.value = CallState(status = "Android refused to start the call. Open the app and try again.")
-            stopSelf()
+            mutableState.value = if (started) before else CallState(status = "Android refused to start the call. Open the app and try again.")
+            if (!started) stopSelf()
             return
         }
+        log.add("call_start", "${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}")
+        // Changing calls: leave the old one first.
+        val old = connection
+        val isPrivate = mutableState.value.isPrivate
+        if (before.inCall && before.isPrivate && PrivateCalls.ring.value?.chat == before.chat) PrivateCalls.end()
+        connection = lifecycleScope.launch {
+            old?.cancelAndJoin()
+            // Private calls start at the ear, like a phone call.
+            audio.preferredDeviceList = if (isPrivate) AUDIO_PRIORITY - SPEAKER + SPEAKER else AUDIO_PRIORITY
+            if (isPrivate) privateCall(chat) else stayConnected(chat)
+        }
+        if (started) return
         started = true
         wakeLock.acquire()
         wifiLock.acquire()
         wifi.start()
-        mutableState.value = CallState(inCall = true, status = "Waiting for Wi-Fi")
-        log.add("call_start", "${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}")
-
-        lifecycleScope.launch { stayConnected() }
         lifecycleScope.launch {
             while (true) {
                 delay(60_000)
@@ -121,10 +148,20 @@ class CallService : LifecycleService() {
             }
         }
         lifecycleScope.launch {
-            state.map { Triple(it.connected, it.status, it.micOn) }.distinctUntilChanged().collect {
+            state.map { it.isPrivate && it.connected && !it.speakerOn }.distinctUntilChanged().collect(::followEar)
+        }
+        lifecycleScope.launch {
+            state.map { listOf(it.chat, it.ringing, it.connected, it.status, it.micOn) }.distinctUntilChanged().collect {
+                if (!mutableState.value.inCall) return@collect
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(mutableState.value))
             }
         }
+    }
+
+    /** Turns the screen off at the ear, so that a cheek can't press anything. */
+    private fun followEar(atEar: Boolean) {
+        if (atEar && !earLock.isHeld) earLock.acquire(EAR_LOCK_MS)
+        else if (!atEar && earLock.isHeld) earLock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
     }
 
     private fun toggleSpeaker() {
@@ -140,7 +177,37 @@ class CallService : LifecycleService() {
         if (next != null) audio.selectDevice(next)
     }
 
-    private suspend fun stayConnected() {
+    /** Rings until the other person answers, then talks until either of them ends it. */
+    private suspend fun privateCall(chat: String) {
+        PrivateCalls.callOrAnswer(chat)
+        val mine = PrivateCalls.ring.map { ring -> ring?.takeIf { it.chat == chat } }
+        coroutineScope {
+            val voice = launch {
+                if (mutableState.value.ringing) withRingingTone { mine.first { it?.answered == true } }
+                else mine.first { it?.answered == true }
+                mutableState.update { it.copy(ringing = false) }
+                stayConnected(chat)
+            }
+            mine.first { it == null }
+            voice.cancel()
+        }
+        log.add("private_ended", PrivateCalls.endedBecause)
+        mutableState.value = CallState(status = PrivateCalls.endedBecause)
+        stopSelf()
+    }
+
+    private suspend fun withRingingTone(wait: suspend () -> Unit) {
+        // Android can run out of tone players. The screen still says that it's ringing.
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60) }.getOrNull()
+        try {
+            tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+            wait()
+        } finally {
+            tone?.release()
+        }
+    }
+
+    private suspend fun stayConnected(chat: String) {
         val settings = Settings(this)
         while (true) {
             if (wifi.network.value == null) {
@@ -149,12 +216,13 @@ class CallService : LifecycleService() {
             }
             setOffline(if (mutableState.value.joinedAt == 0L) "Connecting" else "Reconnecting")
             try {
-                stayInRoom(Backend.fetchToken(settings))
+                val login = settings.login ?: throw RejectedException("This phone isn't signed in", 401)
+                stayInRoom(Backend.callToken(settings.server, login, chat))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RejectedException) {
                 log.add("rejected", e.message.orEmpty())
-                mutableState.value = CallState(status = e.message ?: "Rejected by the server")
+                mutableState.value = CallState(status = if (e.code == 403) "You're no longer in that call" else e.message.orEmpty())
                 stopSelf()
                 return
             } catch (e: Exception) {
@@ -251,21 +319,25 @@ class CallService : LifecycleService() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("$GROUP call")
-            .setContentText(if (!s.connected) s.status else if (s.micOn) "Microphone on" else "Muted")
+            .setContentTitle(callTitle(s.chat))
+            .setContentText(if (s.ringing) "Ringing" else if (!s.connected) s.status else if (s.micOn) "Microphone on" else "Muted")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(0, if (s.micOn) "Mute" else "Unmute", service(ACTION_TOGGLE_MIC))
-            .addAction(0, "Leave", service(ACTION_LEAVE))
+            .addAction(0, if (s.isPrivate) "End" else "Leave", service(ACTION_LEAVE))
             .build()
     }
 
     override fun onDestroy() {
         super.onDestroy() // Cancels lifecycleScope, which closes the room.
         if (!started) return
+        // Not for someone else who has just started ringing.
+        val ended = mutableState.value
+        if (ended.inCall && ended.isPrivate && PrivateCalls.ring.value?.chat == ended.chat) PrivateCalls.end()
+        followEar(false)
         wifi.stop()
         wifiLock.release()
         wakeLock.release()
@@ -274,15 +346,16 @@ class CallService : LifecycleService() {
     }
 
     companion object {
-        /** The one fixed group of the phase 1 voice test. */
-        const val GROUP = "Sound"
-
         private const val CHANNEL = "call"
         private const val NOTIFICATION_ID = 1
+        private const val EXTRA_CHAT = "chat"
         private const val RETRY_MS = 3_000L
         private const val ACTION_LEAVE = "app.intercomm.LEAVE"
         private const val ACTION_TOGGLE_MIC = "app.intercomm.TOGGLE_MIC"
         private const val ACTION_TOGGLE_SPEAKER = "app.intercomm.TOGGLE_SPEAKER"
+        /** Longer than any private call. Released when it ends. */
+        private const val EAR_LOCK_MS = 4 * 60 * 60 * 1000L
+        private val SPEAKER = AudioDevice.Speakerphone::class.java
         private val AUDIO_PRIORITY = listOf(
             AudioDevice.BluetoothHeadset::class.java,
             AudioDevice.WiredHeadset::class.java,
@@ -296,7 +369,16 @@ class CallService : LifecycleService() {
         private fun intent(context: Context, action: String? = null) =
             Intent(context, CallService::class.java).setAction(action)
 
-        fun join(context: Context) = ContextCompat.startForegroundService(context, intent(context))
+        fun callTitle(chat: String) =
+            if (chat.startsWith("crew:")) "Call with ${personName(chat)}"
+            else "${ShiftService.state.value.groups.find { it.chat == chat }?.name ?: "InterComm"} call"
+
+        /** Leaves any other call first. */
+        fun join(context: Context, chat: String) =
+            ContextCompat.startForegroundService(context, intent(context).putExtra(EXTRA_CHAT, chat))
+
+        /** After showing why the last call ended. */
+        fun clearStatus() = mutableState.update { if (it.inCall) it else CallState() }
 
         fun leave(context: Context) {
             context.stopService(intent(context))

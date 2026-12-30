@@ -15,13 +15,13 @@ fun typedServerAddress(text: String): String? {
     return (if (':' in host) host else "$host:8080").takeIf(::isServerAddress)
 }
 
+/** One bit per square, without a margin. */
+fun qrCode(text: String): BitMatrix =
+    QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
+
 /** What a team's QR code holds: the server's address too, so joining works when the phone can't find it. */
 data class JoinCode(val server: String, val token: String) {
     override fun toString() = "intercomm://join?server=$server&token=$token"
-
-    /** One bit per square, without a margin. */
-    fun toQr(): BitMatrix =
-        QRCodeWriter().encode(toString(), BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
 
     companion object {
         private val FORMAT = Regex("""intercomm://join\?server=([^&]+)&token=([A-Z0-9-]{4,20})""")

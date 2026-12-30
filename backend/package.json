@@ -9,6 +9,8 @@
   "scripts": {
     "setup": "node scripts/fetch-livekit.ts",
     "start": "node src/main.ts",
+    "windows-setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1",
+    "windows-remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1 -Remove",
     "dev": "node scripts/dev.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"

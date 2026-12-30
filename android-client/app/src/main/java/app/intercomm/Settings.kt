@@ -2,7 +2,6 @@ package app.intercomm
 
 import android.content.Context
 import androidx.core.content.edit
-import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,9 +14,6 @@ class Settings(context: Context) {
     var name: String
         get() = prefs.getString("name", "")!!
         set(value) = prefs.edit { putString("name", value) }
-    var joinCode: String
-        get() = prefs.getString("joinCode", "")!!
-        set(value) = prefs.edit { putString("joinCode", value) }
 
     /** This phone's login. The server sends the secret only once. */
     var login: Login?
@@ -38,12 +34,17 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("askedForBackground", false)
         set(value) = prefs.edit { putBoolean("askedForBackground", value) }
 
+    /** They have seen the setup steps for this phone's brand. */
+    var phoneSetupDone: Boolean
+        get() = prefs.getBoolean("phoneSetupDone", false)
+        set(value) = prefs.edit { putBoolean("phoneSetupDone", value) }
+
     /** The last known crew list, to show before the server answers. */
     var crew: List<Member>
         get() = prefs.getString("crew", null)?.let { Member.parseAll(JSONArray(it)) }.orEmpty()
         set(value) = prefs.edit { putString("crew", Member.toJson(value).toString()) }
 
-    val deviceId: String
-        get() = prefs.getString("deviceId", null)
-            ?: UUID.randomUUID().toString().also { prefs.edit { putString("deviceId", it) } }
+    var groups: List<Group>
+        get() = prefs.getString("groups", null)?.let { Group.parseAll(JSONArray(it)) }.orEmpty()
+        set(value) = prefs.edit { putString("groups", Group.toJson(value).toString()) }
 }

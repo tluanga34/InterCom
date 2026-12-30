@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { TokenVerifier } from "livekit-server-sdk";
 import { createApp } from "../src/app.ts";
 import { chooseLanIp, livekitConfig } from "../src/config.ts";
 import { Store } from "../src/store.ts";
-import { ROOM } from "../src/voiceTest.ts";
 
-const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64), joinSecret: "abcd1234" };
+const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64) };
 const app = createApp(new Store(":memory:"), secrets, "ws://192.168.1.2:7880");
 let base = "";
 
@@ -17,26 +15,14 @@ before(async () => {
 });
 after(() => app.close());
 
-const valid = { deviceId: "device-0001", name: "Asha", joinSecret: "abcd1234" };
-const post = (body: string) => fetch(`${base}/token`, { method: "POST", body });
-
-test("issues a token for the voice room", async () => {
-  const res = await post(JSON.stringify(valid));
-  assert.equal(res.status, 200);
-  const body = (await res.json()) as { url: string; token: string };
-  assert.equal(body.url, "ws://192.168.1.2:7880");
-  const claims = await new TokenVerifier(secrets.livekitKey, secrets.livekitSecret).verify(body.token);
-  assert.equal(claims.sub, "device-0001");
-  assert.equal(claims.video?.room, ROOM);
-});
+const post = (body: string) => fetch(`${base}/crew`, { method: "POST", body });
 
 test("rejects bad requests", async () => {
-  assert.equal((await post(JSON.stringify({ ...valid, joinSecret: "nope" }))).status, 401);
-  assert.equal((await post(JSON.stringify({ ...valid, name: "  " }))).status, 400);
-  assert.equal((await post(JSON.stringify({ ...valid, deviceId: "x" }))).status, 400);
+  assert.equal((await post(JSON.stringify({ name: "  " }))).status, 400);
   assert.equal((await post("{")).status, 400);
   assert.equal((await post("null")).status, 400);
   assert.equal((await post("x".repeat(5000))).status, 413);
+  assert.equal((await fetch(`${base}/nothing`)).status, 404);
 });
 
 test("chooses the LAN address without guessing", () => {

@@ -5,16 +5,20 @@ import android.net.Network
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class Screen { Name, Team, Scan, CreateTeam, Invite, Home, VoiceTest }
+enum class Screen { Name, Team, Scan, CreateTeam, Invite, GetApp, Home }
 
 /** Each error is one line shown under the box or button it is about. */
 data class SetupState(
@@ -48,17 +52,29 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
     )
     val state: StateFlow<SetupState> = mutable
 
-    val crewId: String? get() = settings.login?.id
     private var refreshing: Job? = null
 
     init {
-        ShiftService.show(settings.crew, live = false)
+        ShiftService.show(settings.crew, settings.groups, live = false)
         viewModelScope.launch { ShiftService.lostTeam.collect { if (it) rejoin() } }
+        viewModelScope.launch {
+            ShiftService.state.map { it.team }.distinctUntilChanged().collect { team ->
+                if (team == null || team.id != settings.team?.id) return@collect
+                settings.team = team
+                mutable.update { it.copy(team = team) }
+            }
+        }
     }
 
     fun onVisible() {
         wifi.start()
         refreshing = viewModelScope.launch {
+            launch {
+                while (true) {
+                    if (state.value.team != null && waitForWifi() != null) Updates.check(settings.server)
+                    delay(60_000)
+                }
+            }
             while (true) {
                 if (state.value.team != null && !ShiftService.state.value.on) refreshCrew()
                 delay(5_000)
@@ -74,28 +90,37 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
     /** Off shift there is no live connection, so ask for the list while the app is open. */
     private suspend fun refreshCrew() {
         val login = settings.login ?: return ShiftService.reportLostTeam()
-        waitForWifi() ?: return ShiftService.show(settings.crew, live = false)
+        waitForWifi() ?: return ShiftService.show(settings.crew, settings.groups, live = false)
         try {
-            val crew = Backend.crew(settings.server, login)
-            settings.crew = crew
-            ShiftService.show(crew, live = true)
+            val lists = Backend.team(settings.server, login)
+            settings.crew = lists.crew
+            settings.groups = lists.groups
+            ShiftService.show(lists.crew, lists.groups, live = true)
+            ShiftService.showTeam(lists.team)
         } catch (e: RejectedException) {
             if (e.code == 401 || e.code == 403) ShiftService.reportLostTeam()
         } catch (_: IOException) {
-            ShiftService.show(settings.crew, live = false)
+            ShiftService.show(settings.crew, settings.groups, live = false)
         }
     }
 
-    /** The server lost its data, or was replaced. */
+    /** They left or were removed, the team was deleted, or the server lost its data. */
     private fun rejoin() {
+        val name = settings.team?.name ?: "the team"
+        val message = "You're no longer in $name. Ask for its token to join again.".takeIf { !ShiftService.leavingTeam }
         ShiftService.teamHandled()
         settings.team = null
         settings.crew = emptyList()
-        ShiftService.show(emptyList(), live = false)
+        settings.groups = emptyList()
+        ShiftService.show(emptyList(), emptyList(), live = false)
         mutable.update {
-            it.copy(screen = Screen.Team, team = null, token = "", tokenError = "The server no longer has your team. Join again.")
+            it.copy(screen = Screen.Team, team = null, token = "", tokenError = message)
         }
-        work { findServer() }
+        work {
+            // Also because a new server numbers its messages from the start again.
+            withContext(Dispatchers.IO) { AppDatabase.get(getApplication()).clearAllTables() }
+            findServer()
+        }
     }
 
     fun setName(text: String) = mutable.update { it.copy(name = text.take(40), nameError = null) }
@@ -116,7 +141,8 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
         when (it.screen) {
             Screen.Team -> it.copy(screen = Screen.Name)
             Screen.Scan, Screen.CreateTeam -> it.copy(screen = Screen.Team, createError = null)
-            Screen.Invite, Screen.VoiceTest -> it.copy(screen = Screen.Home)
+            Screen.Invite -> it.copy(screen = Screen.Home)
+            Screen.GetApp -> it.copy(screen = Screen.Invite)
             Screen.Name, Screen.Home -> it
         }
     }
@@ -128,7 +154,7 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
 
     fun openCreateTeam() = mutable.update { it.copy(screen = Screen.CreateTeam) }
     fun openInvite() = mutable.update { it.copy(screen = Screen.Invite, server = settings.server) }
-    fun openVoiceTest() = mutable.update { it.copy(screen = Screen.VoiceTest) }
+    fun openGetApp() = mutable.update { it.copy(screen = Screen.GetApp) }
     fun done() = mutable.update { it.copy(screen = Screen.Home) }
 
     fun tryAgain() = work {

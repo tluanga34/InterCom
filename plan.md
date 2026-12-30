@@ -7,7 +7,7 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 - Match its layout, wording, colours, type, sizes and navigation. Don't add, remove or rearrange anything without approval.
 - If something can't be built as drawn, or a screen isn't drawn, stop and agree the design first. Then update the design before the code.
 - Names, groups, messages, tokens and the QR pattern in it are samples.
-- Screens: 1 Your name, 2 Join your team (2a Scan QR code, 2b Server not found, 2c Wrong token), 3 Create team, 4 Invite your crew, 5 Main screen, 5b Group call alert, 5c You are out of range, 5d Someone off shift, 5e No one else yet, 5f Microphone not allowed, 6 Group, 6b Private chat, 6c Group with a call in progress, 7 New group, 8 Group call, 9 Incoming call, 10 Private call.
+- Screens: 1 Your name, 2 Join your team (2a Scan QR code, 2b Server not found, 2c Wrong token, 2d No longer in the team), 3 Create team, 4 Invite your crew, 5 Main screen, 5b Group call alert, 5c You are out of range, 5d Someone off shift, 5e No one else yet, 5f Microphone not allowed, 5g New messages, 5h Main screen during a call, 5i Team menu, 6 Group, 6b Private chat, 6c Group with a call in progress, 6d Group members, 6e Add crew, 6f Edit group, 6g Leave group, 6h Chat during a call, 7 New group, 8 Group call, 9 Incoming call, 9b Incoming during a group call, 10 Private call, 10b Calling, 11 Team members (11b Remove someone, 11c Edit team, 11d New team token, 11e Leave team, 11f Delete team).
 
 ## Decisions
 - **Name:** InterComm. Android app ID `app.intercomm`, which must not change once the app is installed on phones.
@@ -17,6 +17,7 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 - **Android:** Kotlin, Jetpack Compose, LiveKit Android SDK, Room for history and unsent messages.
 - **Talking:** group and private voice calls with mute and unmute. Hold to talk is not a priority and is out of the first version.
 - **Teams:** anyone can create a team in the app, or join by QR code or typed token.
+- **Groups:** only the owner, at first the creator, can rename or delete a group or remove someone. Any member can add crew or leave.
 - **Main screen:** one searchable list of groups and crew, an on/off shift switch, no tabs yet.
 - **Group calls:** Call group, or Join if one is running. Starting one shows a banner, not a full-screen ring.
 - **Private calls:** full-screen incoming call with Accept and Decline.
@@ -46,34 +47,41 @@ Each phase ships the app and backend parts together and ends with a check on rea
 - **Status (2026-12-30):** backend and app screens built. Automated tests pass, including a team created and joined on a real server. Not yet run on a phone: the camera, and finding the server over Wi-Fi. The voice test screen opens after joining a team, until phase 3. Started before phase 1 finished; if the long voice test fails, stop and rethink.
 
 ### Phase 3: Main screen and shift (screen 5)
-- **Approved 2026-12-30:** 5c-5f, leaving groups and **New group** out of the app until phase 4, and a temporary shortcut: hold the team name to open the voice test. Remove it in phase 5.
+- **Approved 2026-12-30:** 5c-5f, leaving groups and **New group** out of the app until phase 4, and a temporary shortcut: hold the team name to open the voice test. Removed in phase 5.
 - **On shift is the default:** the app goes on shift when opened. Switching off is remembered until the person switches back on.
 - **App:** crew list, search, on/off shift switch, + menu. The switch runs the foreground service from phase 1.
 - **Backend:** WebSocket with login; live on-shift and out-of-range status, kept in memory.
 - **Done when:** status changes show on every phone within a few seconds, including when someone walks out of range.
-- **Status (2026-12-30):** backend and app built. Automated tests pass, including going on shift, losing Wi-Fi, reconnecting and going off shift on a real server. Not yet run on a phone. The shift has its own foreground service; phase 5 merges the voice test service into it.
+- **Status (2026-12-30):** backend and app built. Automated tests pass, including going on shift, losing Wi-Fi, reconnecting and going off shift on a real server. Not yet run on a phone. The shift has its own foreground service; calls keep a separate one.
 
 ### Phase 4: Groups and chat (screens 6, 6b, 7)
+- **Approved 2026-12-30:** 5g-6g, the group rules, and a notification for each new message. The user approved all screens and asked not to be prompted again: draw what is missing, build it, then report.
 - **App:** new group, group and private chat, history in Room, unsent messages that send by themselves. Call buttons arrive in phases 5 and 6.
 - **Backend:** groups and members; messages with increasing numbers; resync after a gap; only members can read a chat.
 - **Done when:** messages sent out of range arrive once, in order, after reconnecting.
+- **Status (2026-12-30):** backend and app built. Automated tests pass, including a chat on a real server through a lost connection. The user tried it on the vivo and OnePlus: working. New members see only messages sent after they join. If the owner leaves, the longest-standing member takes over.
 
-### Phase 5: Group calls (screens 5b, 6, 6c, 8)
-- **Design first:** the "In call" bar. Decide whether a group call stays open for the whole shift.
+### Phase 5: Group calls (screens 5b, 5h, 6, 6c, 6h, 8)
+- **Design:** the "In call" bar is drawn as 5h and 6h. A group call lasts for as long as anyone is in it, so it can stay open all shift. People join muted.
 - **App:** Call group and Join, call screen with real crew, Join call on the main screen, call banner and notification.
-- **Backend:** a LiveKit room per group, with tokens for members only; who is in each call, taken from LiveKit events; call started and ended messages.
+- **Backend:** a LiveKit room per group, with tokens for members only; who is in each call, checked with LiveKit every second; call started and ended messages.
 - **Done when:** two groups hold calls at once without hearing each other, and the "in call" counts are right on every phone.
+- **Status (2026-12-30):** built, and version 0.5.0 is installed on the vivo and OnePlus. Automated tests pass. On a real LiveKit server, two groups talked at once without hearing each other, and someone removed from a group was cut off at once. Not yet tried: a group call between the phones. The temporary voice test and its join code are gone, so the remaining phase 1 tests use group calls. The call keeps its own foreground service instead of merging with the shift's. Going off shift ends the call.
 
-### Phase 6: Private calls (screens 6b, 9, 10)
+### Phase 6: Private calls (screens 6b, 9, 9b, 10, 10b)
 - **App:** Call button, incoming call over the lock screen, private call screen.
 - **Backend:** ring, accept, decline, cancel, no answer, busy and off shift; a LiveKit room per call, for those two people only.
 - **Done when:** ringing works with the screen locked on each phone brand, and every way a call can end clears both phones.
+- **Rules:** a call rings for 30 seconds. Someone in a group call still rings, and accepting leaves that group call; only another private call counts as busy. If one phone stays out of range for 30 seconds, the call ends. Private calls start unmuted and at the ear. Restarting the backend ends private calls.
+- **Status (2026-12-30):** built, and version 0.6.0 is installed on the vivo and OnePlus. Automated tests pass, covering every way a call can end. On a real LiveKit server, two people talked and both were cut off when one hung up. Not yet tried: a call between the phones, and ringing over the lock screen on any brand.
 
-### Phase 7: Managing teams and groups (three-dot menu)
-- **Design first:** members, add crew, edit, leave and remove, for both groups and teams. Confirm who can do what.
+### Phase 7: Managing teams and groups (screens 2d, 5i, 11-11f, and 6d-6g from phase 4)
+- **Design first:** members, add crew, edit, leave and remove, for both groups and teams. Who can do what is under Rules.
 - **App:** those screens and their confirmations.
 - **Backend:** edit, delete, leave and remove, with permission checks. Removing someone also disconnects their calls, blocks new voice tokens and ends their login. New team token on request.
 - **Done when:** a removed phone loses chat and calls at once and can't rejoin with the old token.
+- **Rules:** anyone can see the members, invite and leave. Only the team's owner can edit or delete the team, get a new token and remove people. Removing someone changes the token, because they know the old one. If the owner leaves, the person who has been there longest takes over. The last one to leave deletes the team. Leaving or being removed deletes that person's private chats from the server.
+- **Status (2026-12-30):** built, and version 0.7.0 is installed on the vivo and OnePlus. Automated tests pass, including removing someone, joining again and leaving on a real backend. Someone who comes back to a group call with an old voice token is removed within about a second. Not yet tried by the user on the phones.
 
 ### Phase 8: Venue readiness
 - **App:** battery setup steps for each phone brand, signed APK, update method.
@@ -87,15 +95,7 @@ Each phase ships the app and backend parts together and ends with a check on rea
 - **Install:** share the APK directly. Register for Google's developer verification before it reaches your country; the free limited account covers up to 20 devices.
 
 ## Suggested, not confirmed yet
-- A group call stays open for the whole shift, which would cover the always-on conference.
-- People join group calls muted, as drawn on screen 8.
 - The app finds the server automatically, with a manual address box if that fails. The QR code also carries the address.
-- Only a group's creator can edit it, delete it or remove someone; anyone can add crew or leave.
-
-## Not drawn yet
-- "In call" bar after minimising a call.
-- Group members, add crew, edit group and leave confirmation.
-- Team menu: edit, leave, delete, remove someone.
 
 ## Still to find out
 - Exact phone models and Android versions, which set the minimum supported version.

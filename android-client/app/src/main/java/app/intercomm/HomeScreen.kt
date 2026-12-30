@@ -13,8 +13,6 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestMultiple
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -59,7 +57,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 
 /** Screen 5: asks for what Android needs before going on shift. */
 @Composable
-fun Home(team: Team, me: String?, onInvite: () -> Unit, onVoiceTest: () -> Unit) {
+fun Home(
+    team: Team, me: String, unread: Map<String, Int>, onInvite: () -> Unit,
+    onOpen: (chat: String) -> Unit, onNewGroup: () -> Unit, onJoin: (chat: String) -> Unit, options: List<MenuItem>,
+    onPhoneSetup: () -> Unit,
+) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     val shift by ShiftService.state.collectAsState()
@@ -87,7 +89,7 @@ fun Home(team: Team, me: String?, onInvite: () -> Unit, onVoiceTest: () -> Unit)
         if (settings.wantsShift && !ShiftService.state.value.on) goOnShift()
     }
     HomeScreen(
-        team.name, me, shift, micDenied && !shift.on, onInvite, onVoiceTest,
+        team.name, me, shift, unread, micDenied && !shift.on, onInvite, onOpen, onNewGroup, onJoin, options,
         onShift = { on ->
             if (on) {
                 settings.wantsShift = true
@@ -97,11 +99,23 @@ fun Home(team: Team, me: String?, onInvite: () -> Unit, onVoiceTest: () -> Unit)
                 ShiftService.end(context)
             }
         },
+        panel = {
+            val update by Updates.state.collectAsState()
+            val release = update.release
+            if (release != null) {
+                HomePanel(
+                    "Update ready", update.error ?: "Version ${release.name}. Restarts the app",
+                    update.progress?.let { "$it%" } ?: "Update", enabled = update.progress == null,
+                ) { Updates.install(context.applicationContext, settings.server) }
+            } else if (!settings.phoneSetupDone) {
+                HomePanel("Set up this phone", "So calls reach you when it's locked", "Set up", onClick = onPhoneSetup)
+            }
+        },
     )
 }
 
 @SuppressLint("BatteryLife") // Staying on shift needs this, and the app isn't on Google Play.
-private fun askToRunInBackground(context: Context) {
+fun askToRunInBackground(context: Context) {
     if (context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) return
     // A few phones have no such page.
     runCatching {
@@ -111,21 +125,23 @@ private fun askToRunInBackground(context: Context) {
     }
 }
 
-/** Screens 5 and 5c-5f. Groups arrive in phase 4. */
+/** Screens 5 and 5c-5k. */
 @Composable
 fun HomeScreen(
-    teamName: String, me: String?, shift: ShiftState, micDenied: Boolean, onInvite: () -> Unit,
-    onVoiceTest: () -> Unit, onShift: (Boolean) -> Unit,
+    teamName: String, me: String, shift: ShiftState, unread: Map<String, Int>, micDenied: Boolean,
+    onInvite: () -> Unit, onOpen: (chat: String) -> Unit, onNewGroup: () -> Unit, onJoin: (chat: String) -> Unit,
+    options: List<MenuItem>, onShift: (Boolean) -> Unit, panel: @Composable () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val others = shift.crew.filter { it.id != me }
-    val alone = shift.crew.isNotEmpty() && others.isEmpty()
+    val alone = shift.crew.isNotEmpty() && others.isEmpty() && shift.groups.isEmpty()
     Column(
         Modifier.fillMaxSize().padding(start = 24.dp, top = 12.dp, end = 24.dp),
         Arrangement.spacedBy(14.dp),
     ) {
-        Header(teamName, shift, onInvite, onVoiceTest)
+        Header(teamName, shift, onInvite, onNewGroup, options)
         ShiftSwitch(shift, onShift)
+        panel()
         if (micDenied) {
             Text(
                 "Allow the microphone in Android settings first",
@@ -136,29 +152,41 @@ fun HomeScreen(
             NoOneYet(onInvite)
         } else {
             SearchBox(query) { query = it }
-            val found = others.filter { it.name.contains(query.trim(), ignoreCase = true) }
-            if (found.isEmpty() && query.isNotBlank()) {
+            fun matches(name: String) = name.contains(query.trim(), ignoreCase = true)
+            val groups = shift.groups.filter { matches(it.name) }
+            val found = others.filter { matches(it.name) }
+            if (groups.isEmpty() && found.isEmpty() && query.isNotBlank()) {
                 Text("No crew or groups match \"$query\"", style = body(17.sp, Ink.Dim))
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().alpha(if (shift.on && !shift.outOfRange) 1f else 0.4f)) {
-                items(found, key = { it.id }) { CrewRow(it, showStatus = shift.live) }
+                items(groups, key = { it.chat }) { group ->
+                    val call = shift.calls.find { it.chat == group.chat && shift.live }
+                    val join = { onJoin(group.chat) }.takeIf { call != null && me !in call.people }
+                    ListRow({ GroupIcon(group) }, group.name, unread[group.chat], { onOpen(group.chat) }, join) {
+                        val count = group.members.size
+                        if (call != null) InCallLine(call.people.size, group.accent)
+                        else Text(if (count == 1) "1 member" else "$count members", style = body(15.sp, Ink.Dim))
+                    }
+                }
+                items(found, key = { it.chat }) { person ->
+                    ListRow({ Avatar(person) }, person.name, unread[person.chat], { onOpen(person.chat) }) {
+                        if (shift.live) StatusText(person.status)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Header(teamName: String, shift: ShiftState, onInvite: () -> Unit, onVoiceTest: () -> Unit) {
-    var menuOpen by remember { mutableStateOf(false) }
+private fun Header(
+    teamName: String, shift: ShiftState, onInvite: () -> Unit, onNewGroup: () -> Unit, options: List<MenuItem>,
+) {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
                 teamName,
-                // Temporary, until phase 5: press and hold for the voice test.
-                Modifier.combinedClickable(
-                    remember { MutableInteractionSource() }, indication = null,
-                    onLongClickLabel = "Voice test", onLongClick = onVoiceTest, onClick = {},
-                ).semantics { heading() },
+                Modifier.semantics { heading() },
                 maxLines = 2, overflow = TextOverflow.Ellipsis, style = heading(36.sp).copy(lineHeight = 1.05.em),
             )
             val status = when {
@@ -172,26 +200,36 @@ private fun Header(teamName: String, shift: ShiftState, onInvite: () -> Unit, on
                 style = body(16.sp, if (shift.on && shift.outOfRange) Ink.Warning else Ink.Dim),
             )
         }
-        Box {
-            Box(
-                Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Text)
-                    .clickable(role = Role.Button) { menuOpen = !menuOpen },
-                Alignment.Center,
-            ) { Icon(painterResource(R.drawable.ic_add), "Add", tint = Ink.Background) }
-            if (menuOpen) {
-                val below = with(LocalDensity.current) { 58.dp.roundToPx() }
-                Popup(
-                    Alignment.TopEnd, IntOffset(0, below), { menuOpen = false }, PopupProperties(focusable = true),
-                ) {
-                    Box(
-                        Modifier.width(200.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Text)
-                            .clickable(role = Role.Button) {
-                                menuOpen = false
-                                onInvite()
-                            }.padding(horizontal = 18.dp),
-                        Alignment.CenterStart,
-                    ) { Text("Invite crew", style = body(18.sp, Ink.Background, FontWeight.SemiBold)) }
-                }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            AddMenu(onInvite, onNewGroup)
+            // Its 48dp reach 12dp into the page margin.
+            Box(Modifier.width(36.dp).wrapContentWidth(Alignment.End, unbounded = true)) {
+                OptionsMenu("Team options", options)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddMenu(onInvite: () -> Unit, onNewGroup: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Text)
+                .clickable(role = Role.Button) { menuOpen = !menuOpen },
+            Alignment.Center,
+        ) { Icon(painterResource(R.drawable.ic_add), "Add", tint = Ink.Background) }
+        if (menuOpen) {
+            val below = with(LocalDensity.current) { 58.dp.roundToPx() }
+            Popup(
+                Alignment.TopEnd, IntOffset(0, below), { menuOpen = false }, PopupProperties(focusable = true),
+            ) {
+                Menu(
+                    200.dp,
+                    listOf(
+                        Triple("New group", Ink.Background, onNewGroup), Triple("Invite crew", Ink.Background, onInvite),
+                    ),
+                ) { menuOpen = false }
             }
         }
     }
@@ -259,33 +297,41 @@ private fun SearchBox(query: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun CrewRow(member: Member, showStatus: Boolean) {
-    Column {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).semantics(mergeDescendants = true) {},
-            Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-        ) {
-            val circle = Color(0xFF343A3F)
-            Box(
-                Modifier.size(48.dp).border(2.dp, circle, CircleShape)
-                    .background(if (member.status == Status.On) circle else Color.Transparent, CircleShape)
-                    .clearAndSetSemantics {},
-                Alignment.Center,
-            ) { Text(initial(member.name), style = heading(22.sp)) }
-            Column {
-                Text(member.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = heading(22.sp).copy(lineHeight = 1.15.em))
-                if (showStatus) {
-                    when (member.status) {
-                        Status.On -> Text("On shift", style = body(15.sp, Ink.OnShift))
-                        Status.Off -> Text("Off shift", style = body(15.sp, Ink.Dim))
-                        Status.Away -> Text("Out of range", style = body(15.sp, Ink.Warning))
-                    }
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.Control))
+private fun InCallLine(count: Int, colour: Color) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_phone_fill), null, Modifier.size(15.dp), colour)
+        Text("$count in call", style = body(15.sp, colour, FontWeight.SemiBold))
     }
 }
 
-private fun initial(name: String) =
-    if (name.isEmpty()) "" else String(Character.toChars(name.codePointAt(0))).uppercase()
+@Composable
+private fun ListRow(
+    icon: @Composable () -> Unit, name: String, unread: Int?, onClick: () -> Unit, onJoin: (() -> Unit)? = null,
+    line: @Composable () -> Unit,
+) {
+    Column(Modifier.clickable(role = Role.Button, onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            icon()
+            Column(Modifier.weight(1f)) {
+                RowName(name)
+                line()
+            }
+            if (unread != null) {
+                Box(
+                    Modifier.height(30.dp).widthIn(min = 30.dp).background(Ink.Text, CircleShape)
+                        .padding(horizontal = 9.dp).semantics { contentDescription = "$unread new messages" },
+                    Alignment.Center,
+                ) { Text(if (unread > 99) "99+" else "$unread", style = heading(18.sp, Ink.Background)) }
+            }
+            if (onJoin != null) {
+                Box(
+                    Modifier.heightIn(min = 46.dp).clip(RoundedCornerShape(14.dp)).background(Ink.Text)
+                        .clickable(role = Role.Button, onClick = onJoin)
+                        .semantics { contentDescription = "Join $name call" }.padding(horizontal = 18.dp),
+                    Alignment.Center,
+                ) { Text("Join call", style = heading(19.sp, Ink.Background)) }
+            }
+        }
+        Divider()
+    }
+}

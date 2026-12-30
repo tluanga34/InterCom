@@ -5,10 +5,11 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { WebSocket } from "ws";
 import { createApp } from "../src/app.ts";
+import { Calls } from "../src/calls.ts";
 import { OFF_SHIFT, startLive } from "../src/live.ts";
 import { Store } from "../src/store.ts";
 
-const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64), joinSecret: "abcd1234" };
+const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64) };
 const store = new Store(":memory:");
 const app = createApp(store, secrets, "ws://192.168.1.2:7880");
 let port = 0;
@@ -40,7 +41,9 @@ function goOnShift(crew: { id: string; secret: string }, options = {}, at = port
   phones.push(socket);
   let latest = "";
   socket.on("message", (data) => {
-    latest = JSON.parse(String(data)).crew.map((c: any) => `${c.name} ${c.status}`).join(", ");
+    const message = JSON.parse(String(data));
+    if (message.type !== "crew") return;
+    latest = message.crew.map((c: any) => `${c.name} ${c.status}`).join(", ");
     socket.emit("list");
   });
   const sees = async (expected: string) => {
@@ -80,7 +83,7 @@ test("a phone that reconnects replaces its old connection and stays on shift", a
 test("notices a phone that goes silent", async () => {
   const { sam, asha } = crewWithTeam();
   const server = createServer();
-  startLive(server, store, 40);
+  startLive(server, store, new Calls(store, undefined), 40);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const at = (server.address() as AddressInfo).port;

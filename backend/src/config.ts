@@ -6,7 +6,6 @@ import { join } from "node:path";
 export interface Secrets {
   livekitKey: string;
   livekitSecret: string;
-  joinSecret: string;
 }
 
 /** Loads the secrets, creating them on first run. */
@@ -17,7 +16,6 @@ export function loadSecrets(dataDir: string): Secrets {
   const secrets: Secrets = {
     livekitKey: "API" + randomBytes(8).toString("hex"),
     livekitSecret: randomBytes(32).toString("hex"),
-    joinSecret: randomBytes(4).toString("hex"), // short: typed by hand in the voice test
   };
   writeFileSync(path, JSON.stringify(secrets, null, 2), { mode: 0o600 });
   return secrets;

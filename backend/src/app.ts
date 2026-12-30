@@ -1,17 +1,52 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { signedIn } from "./auth.ts";
+import { Calls, callToken, type Media } from "./calls.ts";
+import { chatKey, readers } from "./chat.ts";
 import type { Secrets } from "./config.ts";
 import { HttpError, readJson, send, text } from "./http.ts";
 import { startLive } from "./live.ts";
-import { normaliseToken, type Store } from "./store.ts";
-import { voiceTestToken } from "./voiceTest.ts";
+import { currentRelease, serveDownload } from "./release.ts";
+import { normaliseToken, type Crew, type Group, type Store, type Team } from "./store.ts";
 
-type Handler = (req: IncomingMessage) => unknown;
+/** `id` and `member` come from the ":id" and ":member" parts of the route. */
+export type App = Server & { anyoneOnShift(): boolean };
+type Handler = (req: IncomingMessage, params: { id: string; member: string }) => unknown;
 
-export function createApp(store: Store, secrets: Secrets, livekitUrl: string): Server {
+export function createApp(store: Store, secrets: Secrets, livekitUrl: string, media?: Media, appDir = ""): App {
+  function inTeam(req: IncomingMessage): { crew: Crew; team: Team } {
+    const crew = signedIn(store, req);
+    const team = store.teamOf(crew.id);
+    if (!team) throw new HttpError(403, "Join a team first");
+    return { crew, team };
+  }
+  function ownTeam(req: IncomingMessage): { crew: Crew; team: Team } {
+    const found = inTeam(req);
+    if (found.team.owner !== found.crew.id) throw new HttpError(403, "Only the team's owner can do that");
+    return found;
+  }
+  /** The signed-in person and one of their groups. */
+  function inGroup(req: IncomingMessage, id: string): { crew: Crew; group: Group } {
+    const crew = signedIn(store, req);
+    const group = store.group(id);
+    if (!group?.members.includes(crew.id)) throw new HttpError(404, "You're not in that group");
+    return { crew, group };
+  }
+  function ownGroup(req: IncomingMessage, id: string): { crew: Crew; group: Group } {
+    const found = inGroup(req, id);
+    if (found.group.owner !== found.crew.id) throw new HttpError(403, "Only the group's owner can do that");
+    return found;
+  }
+  function teamMembers(teamId: string, ids: unknown): string[] {
+    const crew = new Set(store.crewIn(teamId).map((c) => c.id));
+    if (!Array.isArray(ids) || !ids.every((id) => crew.has(id))) throw new HttpError(400, "Choose crew from your team");
+    return ids;
+  }
+
   const routes: Record<string, Handler> = {
     "GET /health": () => ({ ok: true }),
-    "POST /token": async (req) => voiceTestToken(await readJson(req), secrets, livekitUrl),
+
+    /** The newest app this server has, or null. */
+    "GET /app": () => ({ release: currentRelease(appDir) }),
 
     /** Signs up a phone. The reply is the only time the secret is sent. */
     "POST /crew": async (req) => store.addCrew(text(await readJson(req), "name", 40)),
@@ -29,11 +64,10 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string): S
       return { id: crew.id, name, team };
     },
 
-    /** The crew list for a phone that is off shift. On shift it arrives over /live. */
+    /** The team, crew and groups for a phone that is off shift. On shift they arrive over /live. */
     "GET /team/crew": (req) => {
-      const team = store.teamOf(signedIn(store, req).id);
-      if (!team) throw new HttpError(403, "Join a team first");
-      return { crew: live.crewOf(team.id) };
+      const { crew, team } = inTeam(req);
+      return { team, crew: live.crewOf(team.id), groups: store.groupsOf(crew.id) };
     },
 
     "POST /teams": async (req) => {
@@ -57,13 +91,115 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string): S
       }
       return team;
     },
+
+    "PATCH /team": async (req) => {
+      const { crew, team } = ownTeam(req);
+      const body = await readJson(req);
+      store.editTeam(team.id, text(body, "name", 40), text(body, "description", 200, true));
+      live.teamEdited(team.id);
+      return store.teamOf(crew.id);
+    },
+    "POST /team/token": (req) => {
+      const { crew, team } = ownTeam(req);
+      store.changeToken(team.id);
+      live.teamEdited(team.id);
+      return store.teamOf(crew.id);
+    },
+    "DELETE /team": async (req) => {
+      const { team } = ownTeam(req);
+      const crew = store.crewIn(team.id).map((member) => member.id);
+      const groups = new Map(crew.flatMap((id) => store.groupsOf(id)).map((group) => [group.id, group]));
+      store.deleteTeam(team.id);
+      live.drop(crew);
+      await Promise.all([...groups.values()].flatMap((g) => g.members.map((id) => calls.remove(`group:${g.id}`, id))));
+      return { ok: true };
+    },
+    /** Leave, or remove someone. */
+    "DELETE /team/members/:member": async (req, { member }) => {
+      const { crew, team } = inTeam(req);
+      const removed = member !== crew.id;
+      if (removed) ownTeam(req);
+      if (store.teamOf(member)?.id !== team.id) throw new HttpError(404, "They're no longer in the team");
+      const groups = store.groupsOf(member);
+      store.leaveTeam(member, removed);
+      live.drop([member]);
+      live.teamEdited(team.id);
+      live.teamChanged(team.id);
+      live.groupsChanged(store.crewIn(team.id).map((c) => c.id));
+      await Promise.all(groups.map((group) => calls.remove(`group:${group.id}`, member)));
+      return { ok: true };
+    },
+
+    /** The phone chooses the id, so trying again after a lost reply is safe. */
+    "POST /groups": async (req) => {
+      const crew = signedIn(store, req);
+      const body = await readJson(req);
+      const { team } = inTeam(req);
+      const name = text(body, "name", 30);
+      const { id } = body;
+      if (typeof id !== "string" || !/^[\w-]{16,64}$/.test(id)) throw new HttpError(400, "Invalid group id");
+      const members = teamMembers(team.id, body.members);
+      if (!store.group(id)) {
+        store.createGroup(id, team.id, crew.id, name, members);
+        live.groupsChanged(store.group(id)!.members);
+      }
+      return inGroup(req, id).group;
+    },
+    "PATCH /groups/:id": async (req, { id }) => {
+      const { group } = ownGroup(req, id);
+      store.renameGroup(id, text(await readJson(req), "name", 30));
+      live.groupsChanged(group.members);
+      return store.group(id);
+    },
+    "DELETE /groups/:id": async (req, { id }) => {
+      const { group } = ownGroup(req, id);
+      await Promise.all(group.members.map((member) => calls.remove(`group:${id}`, member)));
+      store.deleteGroup(id);
+      live.groupsChanged(group.members);
+      return { ok: true };
+    },
+    "POST /groups/:id/members": async (req, { id }) => {
+      const { crew } = inGroup(req, id);
+      store.addToGroup(id, teamMembers(store.teamOf(crew.id)!.id, (await readJson(req)).members));
+      const group = store.group(id)!;
+      live.groupsChanged(group.members);
+      return group;
+    },
+    /** Leave, or remove someone. */
+    "DELETE /groups/:id/members/:member": async (req, { id, member }) => {
+      const { crew, group } = inGroup(req, id);
+      if (member !== crew.id) ownGroup(req, id);
+      store.removeFromGroup(id, member);
+      await calls.remove(`group:${id}`, member);
+      live.groupsChanged(group.members);
+      return { ok: true };
+    },
+
+    /** Starts the group's call, or joins it if there is one. A private call must first be answered over /live. */
+    "POST /calls": async (req) => {
+      const crew = signedIn(store, req);
+      const room = chatKey(store, crew.id, (await readJson(req)).chat);
+      if (room.startsWith("pair:") && !live.inPrivateCall(room)) throw new HttpError(403, "That call has ended");
+      return { url: livekitUrl, token: await callToken(crew, room, secrets) };
+    },
+  };
+  const patterns = Object.entries(routes).map(([route, handler]) => ({
+    pattern: new RegExp(`^${route.replace(/:(\w+)/g, "(?<$1>[\\w-]+)")}$`),
+    handler,
+  }));
+  const find = (request: string) => {
+    for (const { pattern, handler } of patterns) {
+      const match = pattern.exec(request);
+      if (match) return { handler, params: { id: "", member: "", ...match.groups } };
+    }
+    throw new HttpError(404, "Not found");
   };
 
   const server = createServer(async (req, res) => {
     try {
-      const route = routes[`${req.method} ${req.url}`];
-      if (!route) throw new HttpError(404, "Not found");
-      send(res, 200, await route(req));
+      if (serveDownload(req, res, appDir)) return;
+      const { handler, params } = find(`${req.method} ${req.url}`);
+      send(res, 200, await handler(req, params));
     } catch (err) {
       if (!(err instanceof HttpError)) console.error(err);
       if (res.headersSent) return;
@@ -71,6 +207,14 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string): S
       else send(res, 500, { error: "Server error" });
     }
   });
-  const live = startLive(server, store);
-  return server;
+  const calls = new Calls(store, media);
+  const live = startLive(server, store, calls);
+
+  async function followCalls(): Promise<void> {
+    const changed = await calls.refresh();
+    live.callsChanged([...new Set(changed.flatMap((key) => readers(store, key)))]);
+    if (server.listening) setTimeout(followCalls, 1_000).unref();
+  }
+  if (media) server.on("listening", followCalls);
+  return Object.assign(server, { anyoneOnShift: () => live.anyoneOnShift() });
 }

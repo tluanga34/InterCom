@@ -11,7 +11,7 @@ class JoinCodeTest {
 
     /** Draws the QR code as the invite screen does, then reads it as the camera would. */
     @Test fun `the camera reads the invite code`() {
-        val qr = code.toQr()
+        val qr = qrCode(code.toString())
         val scale = 6
         val margin = 40 // A dark screen around the white card, whose own margin is 2 squares.
         val card = (qr.width + 4) * scale

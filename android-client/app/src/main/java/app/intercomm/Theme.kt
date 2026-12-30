@@ -20,7 +20,10 @@ object Ink {
     val Warning = Color(0xFFFFB4A8)
     val OnShift = Color(0xFF7EDB94)
     val Red = Color(0xFFC92A2A)
-    val Sound = Color(0xFFFF86B0)
+    /** The server gives each group a number, which picks its colour. */
+    val Groups = listOf(
+        Color(0xFFFF86B0), Color(0xFFFFD23F), Color(0xFF62BCFF), Color(0xFFFFA25C), Color(0xFFB9A2FF), Color(0xFF5FE0D0),
+    )
 }
 
 private val Barlow = FontFamily(

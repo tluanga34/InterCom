@@ -10,7 +10,7 @@ import { createApp } from "../src/app.ts";
 import { DISCOVERY_QUESTION, startDiscovery } from "../src/discovery.ts";
 import { Store } from "../src/store.ts";
 
-const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64), joinSecret: "abcd1234" };
+const secrets = { livekitKey: "APItest", livekitSecret: "s".repeat(64) };
 const app = createApp(new Store(":memory:"), secrets, "ws://192.168.1.2:7880");
 let base = "";
 

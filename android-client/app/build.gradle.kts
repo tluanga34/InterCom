@@ -1,6 +1,9 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -11,11 +14,36 @@ android {
         minSdk = 26
         // Moving to 37 requires requesting ACCESS_LOCAL_NETWORK at runtime.
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 10
+        versionName = "0.8.0"
     }
-    buildFeatures { compose = true }
+    // Every release must be signed with the same key, or phones refuse the update. Keep a copy of both files.
+    val key = rootProject.file("keystore.properties")
+    if (key.exists()) {
+        val values = Properties().apply { key.inputStream().use(::load) }
+        signingConfigs.create("release") {
+            storeFile = rootProject.file("release.jks")
+            storePassword = values.getProperty("password")
+            keyAlias = "intercomm"
+            keyPassword = values.getProperty("password")
+        }
+    }
+    buildTypes.getByName("release") {
+        signingConfig = signingConfigs.findByName("release")
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // Phones only, which makes it smaller.
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
+}
+
+/** Builds the signed app and puts it on the server, which offers it to phones. */
+tasks.register<Copy>("publishApp") {
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.dir("outputs/apk/release")) { include("app-release.apk", "output-metadata.json") }
+    into(rootProject.file("../backend/app"))
 }
 
 dependencies {
@@ -31,6 +59,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("com.google.zxing:core:3.6.0")
+
+    implementation("androidx.room:room-runtime:2.8.5")
+    ksp("androidx.room:room-compiler:2.8.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
