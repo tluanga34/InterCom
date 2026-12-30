@@ -14,8 +14,8 @@ android {
         minSdk = 26
         // Moving to 37 requires requesting ACCESS_LOCAL_NETWORK at runtime.
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.14.0"
+        versionCode = 23
+        versionName = "0.14.1"
     }
     // Every release must be signed with the same key, or phones refuse the update. Keep a copy of both files.
     val key = rootProject.file("keystore.properties")
@@ -30,8 +30,13 @@ android {
     }
     buildTypes.getByName("release") {
         signingConfig = signingConfigs.findByName("release")
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // Phones only, which makes it smaller.
+        // R8 removes unused code. Keep each release's mapping.txt, which makes its crash reports readable.
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        ndk { abiFilters += "arm64-v8a" } // 64-bit phones only, which makes it smaller.
     }
+    packaging { jniLibs { useLegacyPackaging = true } } // Compresses the voice libraries in the APK.
     buildFeatures {
         compose = true
         buildConfig = true
