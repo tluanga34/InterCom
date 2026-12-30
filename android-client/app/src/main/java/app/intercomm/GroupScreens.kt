@@ -83,12 +83,12 @@ fun AddCrewScreen(
 /** Screen 6d, and screen 11 for the team. */
 @Composable
 fun MembersScreen(
-    name: String, owner: String, ownerLabel: String, crew: List<Member>, me: String, live: Boolean, busy: Boolean,
-    error: String?, onBack: () -> Unit, button: String, onButton: () -> Unit, onRemove: (String) -> Unit,
+    name: String, crew: List<Member>, me: String, live: Boolean, busy: Boolean, error: String?, onBack: () -> Unit,
+    button: String, onButton: () -> Unit, role: (id: String) -> String?,
+    /** The button on someone's row, such as "Remove". */
+    action: (id: String) -> String?, onAction: (id: String) -> Unit,
 ) = GroupPage("Members", name, onBack, button, busy, error, onButton) {
-    // The owner first, then by name.
-    val members = crew.sortedByDescending { it.id == owner }
-    items(members, key = { it.id }) { person ->
+    items(crew, key = { it.id }) { person ->
         Column {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 60.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
@@ -96,21 +96,22 @@ fun MembersScreen(
                 Avatar(person)
                 Column(Modifier.weight(1f)) {
                     RowName(person.name)
-                    val role = listOfNotNull("You".takeIf { person.id == me }, ownerLabel.takeIf { person.id == owner })
+                    val roles = listOfNotNull("You".takeIf { person.id == me }, role(person.id))
                         .joinToString().replaceFirstChar { it.uppercase() }
                     when {
-                        role.isNotEmpty() -> Text(role, style = body(15.sp, Ink.Dim))
+                        roles.isNotEmpty() -> Text(roles, style = body(15.sp, Ink.Dim))
                         live -> StatusText(person.status)
                     }
                 }
-                if (owner == me && person.id != me) {
+                val label = action(person.id)
+                if (label != null) {
                     val shape = RoundedCornerShape(14.dp)
                     Box(
                         Modifier.heightIn(min = 46.dp).dimWhen(busy).clip(shape).border(2.dp, Ink.Outline, shape)
-                            .clickable(enabled = !busy, role = Role.Button) { onRemove(person.id) }
-                            .semantics { contentDescription = "Remove ${person.name}" }.padding(horizontal = 16.dp),
+                            .clickable(enabled = !busy, role = Role.Button) { onAction(person.id) }
+                            .semantics { contentDescription = "$label ${person.name}" }.padding(horizontal = 16.dp),
                         Alignment.Center,
-                    ) { Text("Remove", style = heading(19.sp)) }
+                    ) { Text(label, style = heading(19.sp)) }
                 }
             }
             Divider()
@@ -153,7 +154,17 @@ fun EditGroupScreen(
 fun ConfirmSheet(
     title: String, text: String, action: String, busy: Boolean, error: String?, onConfirm: () -> Unit, onCancel: () -> Unit,
     danger: Boolean = true,
-) {
+) = Sheet(title, text, onCancel) {
+    WithError(error) {
+        if (danger) WideButton(action, busy, Ink.Red, Color.White, onConfirm)
+        else WideButton(action, busy, onClick = onConfirm)
+    }
+    OutlineButton("Cancel", Ink.Outline, Ink.Text, onClick = onCancel)
+}
+
+/** A question over the page, with [buttons] under it. Touching the page behind it cancels. */
+@Composable
+fun Sheet(title: String, text: String, onCancel: () -> Unit, buttons: @Composable ColumnScope.() -> Unit) {
     BackHandler(onBack = onCancel)
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f))
@@ -170,11 +181,7 @@ fun ConfirmSheet(
                 PageTitle(title, 30.sp, lines = 2)
                 Text(text, style = body(17.sp, Ink.Dim))
             }
-            WithError(error) { 
-                if (danger) WideButton(action, busy, Ink.Red, Color.White, onConfirm)
-                else WideButton(action, busy, onClick = onConfirm)
-            }
-            OutlineButton("Cancel", Ink.Outline, Ink.Text, onClick = onCancel)
+            buttons()
         }
     }
 }
@@ -247,7 +254,7 @@ fun RowName(name: String, modifier: Modifier = Modifier) = Text(
 fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.Control))
 
 @Composable
-fun StatusText(status: Status) = Text(status.label, style = body(15.sp, status.colour))
+fun StatusText(status: Status, modifier: Modifier = Modifier) = Text(status.label, modifier, style = body(15.sp, status.colour))
 
 @Composable
 fun BackButton(onBack: () -> Unit) = Box(

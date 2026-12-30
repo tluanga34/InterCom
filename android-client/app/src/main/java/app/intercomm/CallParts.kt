@@ -32,6 +32,8 @@ data class Call(
     val startedAt: Long,
     val startedBy: String,
     val people: List<String>,
+    /** What the server knows about people who aren't in the call, such as "ringing". */
+    val statuses: Map<String, String> = emptyMap(),
 )
 
 val Group.accent: Color get() = Ink.Groups[colour % Ink.Groups.size]

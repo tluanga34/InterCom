@@ -8,9 +8,13 @@
   },
   "scripts": {
     "setup": "node scripts/fetch-livekit.ts",
-    "start": "node src/main.ts",
+    "start": "node scripts/start.ts",
+    "stop": "pm2 stop intercomm",
+    "restart": "pm2 restart intercomm",
+    "logs": "pm2 logs intercomm",
     "windows-setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1",
     "windows-remove": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-setup.ps1 -Remove",
+    "make-owner": "node scripts/make-owner.ts",
     "dev": "node scripts/dev.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"

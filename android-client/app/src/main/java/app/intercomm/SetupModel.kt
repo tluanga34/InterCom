@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class Screen { Name, Team, Scan, CreateTeam, Invite, GetApp, Home }
+enum class Screen { Phone, Name, Team, Scan, CreateTeam, Invite, GetApp, Home }
 
 /** Each error is one line shown under the box or button it is about. */
 data class SetupState(
@@ -40,13 +40,17 @@ data class SetupState(
     val server: String = "",
 )
 
-/** Screens 1-4: name, then join or create a team. */
+/** Screens 0-4: phone setup, name, then join or create a team. */
 class SetupModel(app: Application) : AndroidViewModel(app) {
     private val settings = Settings(app)
     private val wifi = WifiBinder(app)
     private val mutable = MutableStateFlow(
         SetupState(
-            screen = if (settings.team == null) Screen.Name else Screen.Home,
+            screen = when {
+                settings.team != null -> Screen.Home
+                settings.phoneSetupDone -> Screen.Name
+                else -> Screen.Phone
+            },
             name = settings.name, team = settings.team, server = settings.server,
         ),
     )
@@ -73,6 +77,12 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
                 while (true) {
                     if (state.value.team != null && waitForWifi() != null) Updates.check(settings.server)
                     delay(60_000)
+                }
+            }
+            launch {
+                while (true) {
+                    if (settings.leaving.isNotEmpty() && waitForWifi() != null) tellAboutLeaving(settings)
+                    delay(5_000)
                 }
             }
             while (true) {
@@ -112,6 +122,7 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
         settings.team = null
         settings.crew = emptyList()
         settings.groups = emptyList()
+        settings.marks = Marks()
         ShiftService.show(emptyList(), emptyList(), live = false)
         mutable.update {
             it.copy(screen = Screen.Team, team = null, token = "", tokenError = message)
@@ -129,6 +140,9 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
     fun setTeamName(text: String) = mutable.update { it.copy(teamName = text.take(40), teamNameError = null) }
     fun setDescription(text: String) = mutable.update { it.copy(description = text.take(200)) }
 
+    /** After setting up the phone. The main screen reminds them of anything optional that's left. */
+    fun openName() = mutable.update { it.copy(screen = Screen.Name) }
+
     fun proceed() {
         val name = state.value.name.trim()
         if (name.isEmpty()) return mutable.update { it.copy(nameError = "Enter your name") }
@@ -143,7 +157,7 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
             Screen.Scan, Screen.CreateTeam -> it.copy(screen = Screen.Team, createError = null)
             Screen.Invite -> it.copy(screen = Screen.Home)
             Screen.GetApp -> it.copy(screen = Screen.Invite)
-            Screen.Name, Screen.Home -> it
+            Screen.Phone, Screen.Name, Screen.Home -> it
         }
     }
 
@@ -215,6 +229,7 @@ class SetupModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun joinWith(token: String) {
+        tellAboutLeaving(settings) // First, or someone who comes back is in the team twice.
         try {
             enter(signedIn { server, login -> Backend.joinTeam(server, login, token) }, Screen.Home)
         } catch (e: RejectedException) {

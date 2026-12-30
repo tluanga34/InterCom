@@ -60,8 +60,10 @@ object Updates {
                     if (part.length() != release.size || !part.renameTo(apk)) throw IOException("Incomplete download")
                 }
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+                // Deprecated, but unlike ACTION_VIEW it doesn't also offer other apps that open such files.
+                @Suppress("DEPRECATION")
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
                 mutable.update { it.copy(progress = null) }

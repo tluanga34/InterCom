@@ -50,6 +50,14 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chat = :chat ORDER BY seq IS NULL, seq, at, rowid")
     fun inChat(chat: String): Flow<List<Message>>
 
+    /** The last message of every chat, in the order of [inChat]. */
+    @Query(
+        "SELECT * FROM messages WHERE rowid IN (SELECT (SELECT m.rowid FROM messages m WHERE m.chat = c.chat " +
+            "ORDER BY m.seq IS NULL DESC, m.seq DESC, m.at DESC, m.rowid DESC LIMIT 1) " +
+            "FROM (SELECT DISTINCT chat FROM messages) c)",
+    )
+    fun last(): Flow<List<Message>>
+
     @Query("SELECT * FROM messages WHERE seq IS NULL AND error IS NULL ORDER BY at, rowid")
     fun unsent(): Flow<List<Message>>
 
@@ -64,6 +72,9 @@ interface MessageDao {
 
     @Query("UPDATE messages SET error = :error WHERE id = :id AND seq IS NULL")
     suspend fun refuse(id: String, error: String)
+
+    @Query("SELECT * FROM read_marks WHERE seq > 0")
+    fun readMarks(): Flow<List<ReadMark>>
 
     @Query("INSERT OR REPLACE INTO read_marks SELECT :chat, COALESCE(MAX(seq), 0) FROM messages WHERE chat = :chat")
     suspend fun markRead(chat: String)

@@ -19,6 +19,7 @@ object Ink {
     val Dim = Color(0xFFB0B5BA)
     val Warning = Color(0xFFFFB4A8)
     val OnShift = Color(0xFF7EDB94)
+    val Unread = Color(0xFF62BCFF)
     val Red = Color(0xFFC92A2A)
     /** The server gives each group a number, which picks its colour. */
     val Groups = listOf(

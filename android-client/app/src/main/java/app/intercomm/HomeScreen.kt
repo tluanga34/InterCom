@@ -58,14 +58,16 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 /** Screen 5: asks for what Android needs before going on shift. */
 @Composable
 fun Home(
-    team: Team, me: String, unread: Map<String, Int>, onInvite: () -> Unit,
+    team: Team, me: String, unread: Map<String, Int>, last: Map<String, Message>?, onInvite: () -> Unit,
     onOpen: (chat: String) -> Unit, onNewGroup: () -> Unit, onJoin: (chat: String) -> Unit, options: List<MenuItem>,
-    onPhoneSetup: () -> Unit,
+    onPhoneSetup: () -> Unit, onAlert: () -> Unit, onOpenAlert: (id: String) -> Unit,
 ) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     val shift by ShiftService.state.collectAsState()
     var micDenied by remember { mutableStateOf(false) }
+    var needsSetup by remember { mutableStateOf(phoneSetupLeft(context).isNotEmpty()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { needsSetup = phoneSetupLeft(context).isNotEmpty() }
     fun micAllowed() =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -89,7 +91,7 @@ fun Home(
         if (settings.wantsShift && !ShiftService.state.value.on) goOnShift()
     }
     HomeScreen(
-        team.name, me, shift, unread, micDenied && !shift.on, onInvite, onOpen, onNewGroup, onJoin, options,
+        team.name, me, shift, unread, last, micDenied && !shift.on, onInvite, onOpen, onNewGroup, onJoin, options,
         onShift = { on ->
             if (on) {
                 settings.wantsShift = true
@@ -99,6 +101,7 @@ fun Home(
                 ShiftService.end(context)
             }
         },
+        onAlert = onAlert, onOpenAlert = onOpenAlert,
         panel = {
             val update by Updates.state.collectAsState()
             val release = update.release
@@ -107,7 +110,7 @@ fun Home(
                     "Update ready", update.error ?: "Version ${release.name}. Restarts the app",
                     update.progress?.let { "$it%" } ?: "Update", enabled = update.progress == null,
                 ) { Updates.install(context.applicationContext, settings.server) }
-            } else if (!settings.phoneSetupDone) {
+            } else if (needsSetup) {
                 HomePanel("Set up this phone", "So calls reach you when it's locked", "Set up", onClick = onPhoneSetup)
             }
         },
@@ -125,12 +128,14 @@ fun askToRunInBackground(context: Context) {
     }
 }
 
-/** Screens 5 and 5c-5k. */
+/** Screens 5 and 5c-5l. */
 @Composable
 fun HomeScreen(
-    teamName: String, me: String, shift: ShiftState, unread: Map<String, Int>, micDenied: Boolean,
+    teamName: String, me: String, shift: ShiftState, unread: Map<String, Int>, last: Map<String, Message>?,
+    micDenied: Boolean,
     onInvite: () -> Unit, onOpen: (chat: String) -> Unit, onNewGroup: () -> Unit, onJoin: (chat: String) -> Unit,
-    options: List<MenuItem>, onShift: (Boolean) -> Unit, panel: @Composable () -> Unit = {},
+    options: List<MenuItem>, onShift: (Boolean) -> Unit, onAlert: () -> Unit = {}, onOpenAlert: (id: String) -> Unit = {},
+    panel: @Composable () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val others = shift.crew.filter { it.id != me }
@@ -141,6 +146,7 @@ fun HomeScreen(
     ) {
         Header(teamName, shift, onInvite, onNewGroup, options)
         ShiftSwitch(shift, onShift)
+        shift.alerts.take(2).forEach { alert -> key(alert.id) { AlertPanel(alert, me, shift.crew) { onOpenAlert(alert.id) } } }
         panel()
         if (micDenied) {
             Text(
@@ -162,18 +168,21 @@ fun HomeScreen(
                 items(groups, key = { it.chat }) { group ->
                     val call = shift.calls.find { it.chat == group.chat && shift.live }
                     val join = { onJoin(group.chat) }.takeIf { call != null && me !in call.people }
-                    ListRow({ GroupIcon(group) }, group.name, unread[group.chat], { onOpen(group.chat) }, join) {
-                        val count = group.members.size
+                    ListRow({ GroupIcon(group) }, group.name, unread[group.chat], { onOpen(group.chat) }, onJoin = join) {
                         if (call != null) InCallLine(call.people.size, group.accent)
-                        else Text(if (count == 1) "1 member" else "$count members", style = body(15.sp, Ink.Dim))
+                        else if (last != null) LastMessage(last[group.chat], me, shift.crew, unread[group.chat] != null)
                     }
                 }
                 items(found, key = { it.chat }) { person ->
-                    ListRow({ Avatar(person) }, person.name, unread[person.chat], { onOpen(person.chat) }) {
-                        if (shift.live) StatusText(person.status)
+                    ListRow(
+                        { Avatar(person) }, person.name, unread[person.chat], { onOpen(person.chat) },
+                        status = person.status.takeIf { shift.live },
+                    ) {
+                        if (last != null) LastMessage(last[person.chat], me, null, unread[person.chat] != null)
                     }
                 }
             }
+            Box(Modifier.padding(bottom = 20.dp)) { AlertButton(shift.on && shift.live && !shift.outOfRange, onAlert) }
         }
     }
 }
@@ -238,18 +247,18 @@ private fun AddMenu(onInvite: () -> Unit, onNewGroup: () -> Unit) {
 @Composable
 private fun ShiftSwitch(shift: ShiftState, onShift: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Panel)
-            .toggleable(shift.on, role = Role.Switch, onValueChange = onShift).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().heightIn(min = 66.dp).clip(RoundedCornerShape(16.dp)).background(Ink.Panel)
+            .toggleable(shift.on, role = Role.Switch, onValueChange = onShift).padding(horizontal = 16.dp, vertical = 8.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) {
-            Text(if (shift.on) "On shift" else "Off shift", Modifier.alignByBaseline(), style = heading(22.sp))
+        Column(Modifier.weight(1f)) {
+            Text(if (shift.on) "On shift" else "Off shift", style = heading(22.sp))
             val hint = when {
                 !shift.on -> "No voice or messages"
                 shift.outOfRange -> "Waiting for crew Wi-Fi"
                 else -> "Voice and chat are on"
             }
-            Text(hint, Modifier.alignByBaseline(), style = body(15.sp, Ink.Dim))
+            Text(hint, style = body(15.sp, Ink.Dim))
         }
         Box(
             Modifier.size(58.dp, 34.dp).background(if (shift.on) Ink.Text else Color(0xFF4A5157), CircleShape).padding(4.dp),
@@ -305,23 +314,45 @@ private fun InCallLine(count: Int, colour: Color) {
 }
 
 @Composable
+private fun UnreadCount(count: Int) = Box(
+    Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp).background(Ink.Text, CircleShape).padding(horizontal = 7.dp)
+        .semantics { contentDescription = if (count == 1) "1 new message" else "$count new messages" },
+    Alignment.Center,
+) { Text(if (count > 99) "99+" else "$count", style = heading(15.sp, Ink.Background)) }
+
+/** On one line. [crew] is given for groups, to name the sender. */
+@Composable
+private fun LastMessage(message: Message?, me: String, crew: List<Member>?, unread: Boolean) {
+    val sender = when {
+        message == null -> null
+        message.sender == me -> "You"
+        crew != null -> crew.find { it.id == message.sender }?.name ?: "Someone"
+        else -> null
+    }
+    val text = message?.text?.trim()?.replace(Regex("\\s+"), " ") ?: "No messages yet"
+    Text(
+        if (sender == null) text else "$sender: $text", maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = if (unread) body(15.sp, Ink.Unread, FontWeight.SemiBold) else body(15.sp, Ink.Dim),
+    )
+}
+
+@Composable
 private fun ListRow(
-    icon: @Composable () -> Unit, name: String, unread: Int?, onClick: () -> Unit, onJoin: (() -> Unit)? = null,
-    line: @Composable () -> Unit,
+    icon: @Composable () -> Unit, name: String, unread: Int?, onClick: () -> Unit, status: Status? = null,
+    onJoin: (() -> Unit)? = null, line: @Composable () -> Unit,
 ) {
     Column(Modifier.clickable(role = Role.Button, onClick = onClick)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             icon()
             Column(Modifier.weight(1f)) {
-                RowName(name)
-                line()
-            }
-            if (unread != null) {
-                Box(
-                    Modifier.height(30.dp).widthIn(min = 30.dp).background(Ink.Text, CircleShape)
-                        .padding(horizontal = 9.dp).semantics { contentDescription = "$unread new messages" },
-                    Alignment.Center,
-                ) { Text(if (unread > 99) "99+" else "$unread", style = heading(18.sp, Ink.Background)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RowName(name, Modifier.weight(1f).alignByBaseline())
+                    if (status != null) StatusText(status, Modifier.alignByBaseline())
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { line() }
+                    if (unread != null) UnreadCount(unread)
+                }
             }
             if (onJoin != null) {
                 Box(

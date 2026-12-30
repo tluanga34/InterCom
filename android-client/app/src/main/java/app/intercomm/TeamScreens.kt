@@ -63,13 +63,35 @@ fun TeamScreens(model: TeamModel, team: Team, onInvite: () -> Unit) {
         }
     }
 
+    val alert = shift.alerting(model.me)
+    if (alert != null) {
+        BackHandler {} // Answer or close it.
+        AlertScreen(alert, model.me, shift.crew, { model.onAlert(alert.id) }) {
+            ShiftService.replyToAlert(alert.id, Alert.SEEN)
+        }
+        return
+    }
+
     val ring by PrivateCalls.ring.collectAsState()
     val incoming = ring?.takeIf { it.isIncoming && it.chat != call.chat }
     if (incoming != null) {
         BackHandler {} // Accept or decline.
         // Kept, so that it doesn't change while the call is being accepted.
         val detail = remember(incoming.id) { incomingDetail(incoming, model.me, shift, call) }
-        IncomingScreen(personName(incoming.chat), detail, PrivateCalls::end) { model.join(incoming.chat) }
+        IncomingScreen(personName(incoming.chat), detail, null, PrivateCalls::end) { model.join(incoming.chat) }
+        return
+    }
+
+    val ringingGroup = shift.groups.find { it.chat == shift.ringing && it.chat != call.chat }
+    if (ringingGroup != null) {
+        BackHandler {} // Accept or decline.
+        IncomingGroupScreen(ringingGroup, shift) { model.join(ringingGroup.chat) }
+        return
+    }
+
+    val testRinging by TestCalls.ringing.collectAsState()
+    if (testRinging) {
+        TestRingingScreen { TestCalls.worked(Settings(context)) }
         return
     }
 
@@ -84,10 +106,10 @@ fun TeamScreens(model: TeamModel, team: Team, onInvite: () -> Unit) {
         )
         return
     }
-    if (call.inCall && state.callOpen) {
+    if (call.inCall && state.callOpen && group != null) {
         BackHandler { model.openChat(call.chat) }
-        CallScreen(
-            group?.name ?: "InterComm", accent, call, onMinimise = { model.openChat(call.chat) },
+        GroupCallScreen(
+            group, model.me, shift, call, onMinimise = { model.openChat(call.chat) },
             onSpeaker = { CallService.toggleSpeaker(context) }, onMic = CallService::toggleMic,
             onChat = { model.openChat(call.chat) }, onLeave = { CallService.leave(context) },
         )
@@ -132,22 +154,25 @@ private fun Pages(model: TeamModel, team: Team, onInvite: () -> Unit) {
         when (page) {
             Page.Home -> {
                 val unread by remember { model.unread() }.collectAsState(emptyMap())
+                // Null until loaded, so that "No messages yet" doesn't flash up first.
+                val last by remember { model.last() }.collectAsState(null)
                 var leaving by rememberSaveable { mutableStateOf(false) }
                 Home(
-                    team, model.me, unread, onInvite,
+                    team, model.me, unread, last, onInvite,
                     onOpen = { model.open(Page.Chat(it)) }, onNewGroup = { model.open(Page.NewGroup()) },
                     onJoin = model::join,
                     options = buildList {
                         add(MenuItem("View members") { model.open(Page.TeamMembers) })
-                        if (team.owner == model.me) add(MenuItem("Edit team") { model.open(Page.EditTeam) })
+                        if (team.managedBy(model.me)) add(MenuItem("Edit team") { model.open(Page.EditTeam) })
                         add(MenuItem("Phone setup") { model.open(Page.PhoneSetup) })
                         add(MenuItem("Leave team", danger = true) { leaving = true })
                     },
-                    onPhoneSetup = { model.open(Page.PhoneSetup) },
+                    onPhoneSetup = { model.open(Page.PhoneSetup) }, onAlert = { model.open(Page.NewAlert()) },
+                    onOpenAlert = { model.open(Page.OneAlert(it)) },
                 )
                 if (leaving) {
                     LeaveTeamSheet(
-                        team, model.me, shift.crew.size, state.busy, state.error, model::leaveTeam,
+                        team, model.me, shift.crew.size, shift.live, state.busy, state.error, model::leaveTeam,
                     ) { leaving = false }
                 }
             }
@@ -177,16 +202,33 @@ private fun Pages(model: TeamModel, team: Team, onInvite: () -> Unit) {
                 model.createGroup(page.id, name, members)
             }
             is Page.Members -> MembersScreen(
-                group!!.name, group.owner, "group owner", shift.crew.filter { it.id in group.members }, model.me, shift.live,
-                state.busy, state.error, model::back, "Add crew", { model.open(Page.AddCrew(group.id)) },
-                onRemove = { model.remove(group.id, it) },
+                group!!.name, shift.crew.filter { it.id in group.members }.sortedByDescending { it.id == group.owner },
+                model.me, shift.live, state.busy, state.error, model::back, "Add crew", { model.open(Page.AddCrew(group.id)) },
+                role = { "group owner".takeIf { _ -> it == group.owner } },
+                action = { "Remove".takeIf { _ -> group.owner == model.me && it != model.me } },
+                onAction = { model.remove(group.id, it) },
             )
-            Page.PhoneSetup -> PhoneSetup(model::back)
+            Page.PhoneSetup -> PhoneSetup(model::back) { model.open(Page.TestCall) }
+            Page.TestCall -> TestCallPage(shift.on && shift.live && !shift.outOfRange, model::back)
+            is Page.NewAlert -> NewAlertScreen(state.busy, state.error, model::back) { model.sendAlert(page.id, it) }
+            is Page.OneAlert -> {
+                val alert = shift.alerts.find { it.id == page.id }
+                if (alert == null) {
+                    LaunchedEffect(Unit) { model.home() } // It has ended.
+                } else {
+                    AlertStatusScreen(
+                        alert, model.me, shift.crew, canEnd = alert.sender == model.me || team.managedBy(model.me),
+                        live = shift.live && !shift.outOfRange, model::back, { model.onAlert(alert.id) }, { model.endAlert(alert.id) },
+                    )
+                }
+            }
             Page.TeamMembers -> TeamMembersScreen(
-                team, model.me, shift, state.busy, state.error, model::back, onInvite, model::removeFromTeam,
+                team, model.me, shift, state.busy, state.error, model::back, onInvite, model::setRole,
+                model::removeFromTeam, model::clearError,
             )
             Page.EditTeam -> EditTeamScreen(
-                team, state.busy, state.error, model::back, model::editTeam, onDelete = model::deleteTeam,
+                team, state.busy, state.error, model::back, model::editTeam, 
+                onDelete = if (team.owner == model.me) model::deleteTeam else null,
                 onNewToken = {
                     model.newToken {
                         model.home()

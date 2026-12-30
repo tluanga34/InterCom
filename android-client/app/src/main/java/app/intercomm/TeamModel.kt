@@ -8,9 +8,14 @@ import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+private const val ALERT_WAIT_MS = 5_000L
 
 sealed interface Page {
     data object Home : Page
@@ -23,6 +28,10 @@ sealed interface Page {
     data object TeamMembers : Page
     data object EditTeam : Page
     data object PhoneSetup : Page
+    data object TestCall : Page
+    /** The id is chosen once, so trying again can't alert everyone twice. */
+    data class NewAlert(val id: String = UUID.randomUUID().toString()) : Page
+    data class OneAlert(val id: String) : Page
 }
 
 data class TeamState(
@@ -43,6 +52,10 @@ class TeamModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<TeamState> = mutable
     val me: String get() = settings.login?.id.orEmpty()
 
+    init {
+        ShiftService.loadMarks(settings)
+    }
+
     fun open(page: Page) = mutable.update { it.copy(pages = it.pages + page, error = null) }
     fun back() = mutable.update { it.copy(pages = it.pages.dropLast(1).ifEmpty { listOf(Page.Home) }, error = null) }
     fun home() = mutable.update { it.copy(pages = listOf(Page.Home), error = null) }
@@ -58,11 +71,37 @@ class TeamModel(app: Application) : AndroidViewModel(app) {
 
     fun inChat(chat: String): Flow<List<Message>> = messages.inChat(chat)
     fun unread(): Flow<Map<String, Int>> = messages.unread(me).map { all -> all.associate { it.chat to it.count } }
+    fun last(): Flow<Map<String, Message>> = messages.last().map { all -> all.associateBy { it.chat } }
     suspend fun markRead(chat: String) = messages.markRead(chat)
 
     /** Saved first, then sent by [ShiftService] as soon as it can. */
     fun send(chat: String, text: String) {
         viewModelScope.launch { messages.save(listOf(Message.new(chat, me, text))) }
+    }
+
+    /** Then shows who is on it. */
+    fun sendAlert(id: String, text: String) {
+        if (state.value.busy) return
+        mutable.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val asked = ShiftService.send(JSONObject().put("type", "alert").put("id", id).put("text", text))
+            val sent = asked && withTimeoutOrNull(ALERT_WAIT_MS) {
+                ShiftService.state.first { shift -> shift.alerts.any { it.id == id } }
+            } != null
+            mutable.update {
+                if (sent) it.copy(busy = false, pages = listOf(Page.Home, Page.OneAlert(id)))
+                else it.copy(busy = false, error = "Not sent. Check that you're in range, then try again.")
+            }
+        }
+    }
+
+    fun onAlert(id: String) {
+        ShiftService.replyToAlert(id, Alert.ON_IT)
+        mutable.update { it.copy(pages = listOf(Page.Home, Page.OneAlert(id)), callOpen = false) }
+    }
+
+    fun endAlert(id: String) {
+        ShiftService.send(JSONObject().put("type", "alert-end").put("id", id))
     }
 
     fun createGroup(id: String, name: String, members: Set<String>) {
@@ -93,12 +132,22 @@ class TeamModel(app: Application) : AndroidViewModel(app) {
 
     fun newToken(then: () -> Unit) = change(then) { server, login -> Backend.newToken(server, login) }
 
+    fun setRole(crewId: String, role: String, then: () -> Unit) =
+        change(then) { server, login -> Backend.setRole(server, login, crewId, role) }
+
+    fun clearError() = mutable.update { it.copy(error = null) }
+
     fun removeFromTeam(crewId: String) =
         change(then = {}) { server, login -> Backend.removeFromTeam(server, login, crewId) }
 
+    /** Always possible. If the server is out of reach, it's told later. */
     fun leaveTeam() = goodbye { server, login ->
         try {
+            if (ShiftService.state.value.outOfRange) throw IOException("Already known to be out of range")
             Backend.removeFromTeam(server, login, login.id)
+        } catch (_: IOException) {
+            settings.leaving += Leave(server, login)
+            settings.login = null // This login still belongs to the old team, so the next team gets a new one.
         } catch (e: RejectedException) {
             if (e.code != 401 && e.code != 403) throw e // Already gone, such as after a lost reply.
         }

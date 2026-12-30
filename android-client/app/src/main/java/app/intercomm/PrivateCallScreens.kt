@@ -26,18 +26,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val AcceptGreen = Color(0xFF1B7F45)
+val AcceptGreen = Color(0xFF1B7F45)
 
-/** Screens 9 and 9b. [detail] is the line under the name. */
+/** Screens 9 and 9b, and 9c for a [group]. [detail] is the line under the name. */
 @Composable
-fun IncomingScreen(name: String, detail: String, onDecline: () -> Unit, onAccept: () -> Unit) {
+fun IncomingScreen(name: String, detail: String, group: Group?, onDecline: () -> Unit, onAccept: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(start = 24.dp, top = 56.dp, end = 24.dp, bottom = 40.dp)) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             Arrangement.spacedBy(32.dp), Alignment.CenterHorizontally,
         ) {
-            Text("Incoming private call", style = body(20.sp, Ink.Dim))
-            BigAvatar(name)
+            Text(if (group == null) "Incoming private call" else "Incoming group call", style = body(20.sp, Ink.Dim))
+            if (group == null) BigAvatar(name) else BigGroupIcon(group)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     name, Modifier.semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -51,6 +51,14 @@ fun IncomingScreen(name: String, detail: String, onDecline: () -> Unit, onAccept
             Answer("Accept", R.drawable.ic_phone, AcceptGreen, onAccept)
         }
     }
+}
+
+/** Screen 9c. */
+@Composable
+fun IncomingGroupScreen(group: Group, shift: ShiftState, onAccept: () -> Unit) {
+    val startedBy = shift.calls.find { it.chat == group.chat }?.startedBy
+    val starter = shift.crew.find { it.id == startedBy }?.name ?: "someone"
+    IncomingScreen(group.name, "Started by $starter", group, ShiftService::declineGroupCall, onAccept)
 }
 
 /** What the screen says under the caller's name. */
@@ -78,6 +86,13 @@ private fun RowScope.Answer(label: String, @DrawableRes icon: Int, colour: Color
 private fun BigAvatar(name: String) {
     Box(Modifier.size(184.dp).background(Ink.Avatar, CircleShape).clearAndSetSemantics {}, Alignment.Center) {
         Text(initial(name), style = heading(84.sp))
+    }
+}
+
+@Composable
+private fun BigGroupIcon(group: Group) {
+    Box(Modifier.size(184.dp).background(group.accent, RoundedCornerShape(46.dp)), Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_group), null, Modifier.size(100.dp), Ink.Background)
     }
 }
 

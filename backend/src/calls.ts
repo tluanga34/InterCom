@@ -9,6 +9,14 @@ interface InRoom {
   people: string[];
 }
 
+interface GroupCall extends InRoom {
+  startedBy: string;
+  /** What the phones of people who aren't in the call last said. */
+  reports: Map<string, string>;
+  /** People who were in the call and no longer are. */
+  left: Set<string>;
+}
+
 /** What the calls need from LiveKit. A room is named after its chat's key in the database. */
 export interface Media {
   rooms(): Promise<Map<string, InRoom>>;
@@ -38,19 +46,34 @@ export async function callToken(crew: Crew, room: string, secrets: Secrets): Pro
   return token.toJwt();
 }
 
+/** What a phone that isn't in the call says about it. "none" takes back what it said before. */
+const REPORTS = ["ringing", "joining", "declined", "missed", "busy", "none"];
+
 /**
  * Knows who is in each group call, by asking LiveKit every second. That is always right, even after either
  * server restarts, and a call lasts for as long as anyone is in it.
  */
 export class Calls {
-  private readonly calls = new Map<string, InRoom & { startedBy: string }>();
+  private readonly calls = new Map<string, GroupCall>();
   private readonly store: Store;
   private readonly media: Media | undefined;
+  /** Chats whose call has ended. LiveKit keeps the empty room for a while, so its age says nothing about the next call. */
+  private readonly ended = new Set<string>();
   private failing = false;
 
   constructor(store: Store, media: Media | undefined) {
     this.store = store;
     this.media = media;
+  }
+
+  /** How many group calls are going on. */
+  get count(): number {
+    return this.calls.size;
+  }
+
+  /** Whether LiveKit answered the last time. */
+  get working(): boolean {
+    return !!this.media && !this.failing;
   }
 
   /** The calls this person can join, named as their phone knows them. */
@@ -63,7 +86,19 @@ export class Calls {
         seconds: Math.max(0, Math.round((Date.now() - call.startedAt) / 1000)),
         startedBy: call.startedBy,
         people: call.people,
+        /** For people who aren't in the call. Whether they are on shift is in the crew list. */
+        statuses: { ...Object.fromEntries([...call.left].map((id) => [id, "left"])), ...Object.fromEntries(call.reports) },
       }));
+  }
+
+  /** Notes what a phone says about a call it isn't in. Returns whether that is news to the others. */
+  report(key: string, crewId: string, state: unknown): boolean {
+    const call = this.calls.get(key);
+    if (!call || call.people.includes(crewId) || typeof state !== "string" || !REPORTS.includes(state)) return false;
+    if (state === "none") return call.reports.delete(crewId);
+    if (call.reports.get(crewId) === state) return false;
+    call.reports.set(crewId, state);
+    return true;
   }
 
   /** Returns the chats whose calls have changed. */
@@ -89,9 +124,19 @@ export class Calls {
       }
       const now = room && { ...room, people: room.people.filter((crewId) => allowed.includes(crewId)) };
       if (!now?.people.length) {
-        if (this.calls.delete(key)) changed.push(key);
+        if (this.calls.delete(key)) {
+          this.ended.add(key);
+          changed.push(key);
+        }
       } else if (before?.people.join() !== now.people.join()) {
-        this.calls.set(key, { ...now, startedBy: before?.startedBy ?? now.people[0]! });
+        const startedAt = before?.startedAt ?? (this.ended.has(key) ? Date.now() : now.startedAt);
+        const { reports, left } = before ?? { reports: new Map<string, string>(), left: new Set<string>() };
+        for (const crewId of before?.people ?? []) if (!now.people.includes(crewId)) left.add(crewId);
+        for (const crewId of now.people) {
+          left.delete(crewId);
+          reports.delete(crewId);
+        }
+        this.calls.set(key, { ...now, startedAt, startedBy: before?.startedBy ?? now.people[0]!, reports, left });
         changed.push(key);
       }
     }

@@ -51,8 +51,9 @@ import androidx.core.content.ContextCompat
 /** Screens 1-4 of the design linked in plan.md, plus 2a-2c. Their wording, sizes and colours come from it. */
 @Composable
 fun SetupScreens(state: SetupState, model: SetupModel) {
-    BackHandler(enabled = state.screen != Screen.Name) { model.back() }
+    BackHandler(enabled = state.screen != Screen.Phone && state.screen != Screen.Name) { model.back() }
     when (state.screen) {
+        Screen.Phone -> FirstPhoneSetup(model::openName)
         Screen.Name -> NameScreen(state, model::setName, model::proceed)
         Screen.Team -> TeamScreen(
             state, model::openCamera, model::setToken, model::join, model::openCreateTeam,

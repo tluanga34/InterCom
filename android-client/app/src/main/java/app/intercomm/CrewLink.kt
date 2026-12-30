@@ -66,10 +66,12 @@ class CrewLink(private val server: String, private val login: Login) {
     @Volatile private var socket: WebSocket? = null
 
     /**
-     * Asks for the messages after [after], sends [unsent] ones as they appear, and passes everything
-     * the server sends to [onReceive], in order. Throws when the connection ends for any reason.
+     * Asks for the messages after [after], sends [unsent] ones and what this person has [read] as they
+     * appear, and passes everything the server sends to [onReceive], in order. Throws when the connection ends for any reason.
      */
-    suspend fun run(after: Long, unsent: Flow<List<Message>>, onReceive: suspend (JSONObject) -> Unit) {
+    suspend fun run(
+        after: Long, unsent: Flow<List<Message>>, read: Flow<List<ReadMark>>, onReceive: suspend (JSONObject) -> Unit,
+    ) {
         val received = Channel<JSONObject>(Channel.UNLIMITED)
         val request = try {
             Request.Builder().url("http://$server/live")
@@ -106,6 +108,15 @@ class CrewLink(private val server: String, private val login: Login) {
                         for (message in messages) if (sent.add(message.id)) opened.send(toJson(message))
                     }
                 }
+                launch {
+                    val told = mutableMapOf<String, Long>()
+                    read.collect { marks ->
+                        for ((chat, seq) in marks) {
+                            if (told.put(chat, seq) == seq) continue
+                            opened.send(JSONObject().put("type", "read").put("chat", chat).put("seq", seq).toString())
+                        }
+                    }
+                }
                 while (true) onReceive(received.receive())
             }
         } finally {
@@ -129,7 +140,7 @@ class CrewLink(private val server: String, private val login: Login) {
         const val NOT_IN_TEAM = 4003
         val http = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
-            .pingInterval(4, TimeUnit.SECONDS) // Notices within about 8 seconds that this phone is out of range.
+            .pingInterval(8, TimeUnit.SECONDS) // Notices a dead connection within 16 seconds. Phones that save power can be slow.
             .build()
     }
 }

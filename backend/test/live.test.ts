@@ -80,6 +80,41 @@ test("a phone that reconnects replaces its old connection and stays on shift", a
   await samPhone.sees("asha on, Sam on");
 });
 
+test("everyone in the group sees who is ringing or declined, and outsiders can't interfere", async () => {
+  const { sam, asha, team } = crewWithTeam();
+  const lena = store.addCrew("Lena");
+  store.addMember(lena.id, team.id);
+  const id = crypto.randomUUID();
+  store.createGroup(id, team.id, sam.id, "Sound", [asha.id]);
+  const chat = `group:${id}`;
+  const calls = new Calls(store, {
+    rooms: async () => new Map([[chat, { startedAt: Date.now(), people: [sam.id] }]]),
+    remove: async () => {},
+  });
+  await calls.refresh();
+  const server = createServer();
+  startLive(server, store, calls);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const at = (server.address() as AddressInfo).port;
+  const samPhone = goOnShift(sam, {}, at);
+  const seen: string[] = [];
+  samPhone.socket.on("message", (data) => {
+    const message = JSON.parse(String(data));
+    if (message.type === "calls") seen.push(JSON.stringify(message.calls[0].statuses));
+  });
+  const [ashaPhone, lenaPhone] = [goOnShift(asha, {}, at), goOnShift(lena, {}, at)];
+  for (const phone of [samPhone, ashaPhone, lenaPhone]) await phone.sees("asha on, Lena on, Sam on");
+  const say = (phone: WebSocket, state: string) => phone.send(JSON.stringify({ type: "group-call", chat, state }));
+  say(lenaPhone.socket, "declined");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  say(ashaPhone.socket, "ringing");
+  say(ashaPhone.socket, "declined");
+  while (seen.length < 3) await once(samPhone.socket, "message", { signal: AbortSignal.timeout(3000) });
+  assert.deepEqual(seen, ["{}", JSON.stringify({ [asha.id]: "ringing" }), JSON.stringify({ [asha.id]: "declined" })]);
+  server.close();
+});
+
 test("notices a phone that goes silent", async () => {
   const { sam, asha } = crewWithTeam();
   const server = createServer();

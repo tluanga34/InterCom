@@ -6,6 +6,7 @@ import type { Secrets } from "./config.ts";
 import { HttpError, readJson, send, text } from "./http.ts";
 import { startLive } from "./live.ts";
 import { currentRelease, serveDownload } from "./release.ts";
+import { serveStatus, type StatusReport } from "./status.ts";
 import { normaliseToken, type Crew, type Group, type Store, type Team } from "./store.ts";
 
 /** `id` and `member` come from the ":id" and ":member" parts of the route. */
@@ -22,6 +23,14 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string, me
   function ownTeam(req: IncomingMessage): { crew: Crew; team: Team } {
     const found = inTeam(req);
     if (found.team.owner !== found.crew.id) throw new HttpError(403, "Only the team's owner can do that");
+    return found;
+  }
+  /** For the owner and co-owners. */
+  function manageTeam(req: IncomingMessage): { crew: Crew; team: Team } {
+    const found = inTeam(req);
+    if (found.team.owner !== found.crew.id && !found.team.coOwners.includes(found.crew.id)) {
+      throw new HttpError(403, "Only the team's owner and co-owners can do that");
+    }
     return found;
   }
   /** The signed-in person and one of their groups. */
@@ -93,14 +102,14 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string, me
     },
 
     "PATCH /team": async (req) => {
-      const { crew, team } = ownTeam(req);
+      const { crew, team } = manageTeam(req);
       const body = await readJson(req);
       store.editTeam(team.id, text(body, "name", 40), text(body, "description", 200, true));
       live.teamEdited(team.id);
       return store.teamOf(crew.id);
     },
     "POST /team/token": (req) => {
-      const { crew, team } = ownTeam(req);
+      const { crew, team } = manageTeam(req);
       store.changeToken(team.id);
       live.teamEdited(team.id);
       return store.teamOf(crew.id);
@@ -114,11 +123,23 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string, me
       await Promise.all([...groups.values()].flatMap((g) => g.members.map((id) => calls.remove(`group:${g.id}`, id))));
       return { ok: true };
     },
-    /** Leave, or remove someone. */
+    /** Makes someone the owner, a co-owner or an ordinary member. The owner who hands over becomes a co-owner. */
+    "PATCH /team/members/:member": async (req, { member }) => {
+      const { crew, team } = ownTeam(req);
+      const { role } = await readJson(req);
+      if (role !== "owner" && role !== "co-owner" && role !== "member") throw new HttpError(400, "Invalid role");
+      if (member === crew.id) throw new HttpError(400, "Choose someone else as the owner first");
+      if (store.teamOf(member)?.id !== team.id) throw new HttpError(404, "They're no longer in the team");
+      store.setRole(team.id, member, role);
+      live.teamEdited(team.id);
+      return store.teamOf(crew.id);
+    },
+    /** Leave, or remove someone. Only the owner can remove a co-owner. */
     "DELETE /team/members/:member": async (req, { member }) => {
       const { crew, team } = inTeam(req);
       const removed = member !== crew.id;
-      if (removed) ownTeam(req);
+      if (removed && (member === team.owner || team.coOwners.includes(member))) ownTeam(req);
+      else if (removed) manageTeam(req);
       if (store.teamOf(member)?.id !== team.id) throw new HttpError(404, "They're no longer in the team");
       const groups = store.groupsOf(member);
       store.leaveTeam(member, removed);
@@ -197,7 +218,7 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string, me
 
   const server = createServer(async (req, res) => {
     try {
-      if (serveDownload(req, res, appDir)) return;
+      if (serveDownload(req, res, appDir) || serveStatus(req, res, report)) return;
       const { handler, params } = find(`${req.method} ${req.url}`);
       send(res, 200, await handler(req, params));
     } catch (err) {
@@ -210,7 +231,23 @@ export function createApp(store: Store, secrets: Secrets, livekitUrl: string, me
   const calls = new Calls(store, media);
   const live = startLive(server, store, calls);
 
+  function report(): StatusReport {
+    const teams = new Map(store.everyone().map((person) => [person.teamId, person.team]));
+    return {
+      voice: calls.working ? "Working" : "Not answering",
+      groupCalls: calls.count,
+      latest: currentRelease(appDir)?.name ?? null,
+      teams: [...teams].map(([id, name]) => ({
+        name,
+        crew: live.crewOf(id).map((crew) => ({ name: crew.name, status: crew.status, phone: live.phone(crew.id) })),
+      })),
+    };
+  }
+
   async function followCalls(): Promise<void> {
+    if (store.changedElsewhere()) {
+      for (const teamId of new Set(store.everyone().map((person) => person.teamId))) live.teamEdited(teamId);
+    }
     const changed = await calls.refresh();
     live.callsChanged([...new Set(changed.flatMap((key) => readers(store, key)))]);
     if (server.listening) setTimeout(followCalls, 1_000).unref();

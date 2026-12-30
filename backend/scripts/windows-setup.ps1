@@ -31,7 +31,7 @@ try {
     $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName 'InterComm server' -Action $action -Settings $settings -Principal $principal `
       -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) | Out-Null
-    Write-Host "Start: InterComm starts when $User signs in, in a minimised window."
+    Write-Host "Start: InterComm starts with pm2 when $User signs in."
   }
 } catch {
   Write-Host "Failed: $_" -ForegroundColor Red

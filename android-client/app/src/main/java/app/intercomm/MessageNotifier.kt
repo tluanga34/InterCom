@@ -22,13 +22,46 @@ class MessageNotifier(private val context: Context) {
             NotificationChannel(CALL_CHANNEL, "Group calls starting", NotificationManager.IMPORTANCE_HIGH),
         )
         manager.createNotificationChannel(
-            NotificationChannel(RING_CHANNEL, "Incoming private calls", NotificationManager.IMPORTANCE_HIGH).apply {
+            NotificationChannel(RING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null) // [ringPhone] does both.
                 enableVibration(false)
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             },
         )
+        manager.createNotificationChannel(
+            NotificationChannel(ALERT_CHANNEL, "Alerts to everyone", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null) // [soundAlert] does both.
+                enableVibration(false)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            },
+        )
     }
+
+    /** Over the lock screen, or above other apps. The sound is [soundAlert]. */
+    @SuppressLint("MissingPermission")
+    fun alert(alert: Alert, sender: String) {
+        val open = PendingIntent.getActivity(
+            context, 3, Intent(context, RingActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        manager.notify(
+            ALERT_NOTIFICATION_ID,
+            NotificationCompat.Builder(context, ALERT_CHANNEL)
+                .setSmallIcon(R.drawable.ic_alert)
+                .setContentTitle(alert.text)
+                .setContentText("Alert from $sender")
+                .setColor(0xFFC92A2A.toInt())
+                .setFullScreenIntent(open, true)
+                .setContentIntent(open)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .build(),
+        )
+    }
+
+    fun alertHandled() = manager.cancel(ALERT_NOTIFICATION_ID)
 
     @SuppressLint("MissingPermission") // Without the permission Android just doesn't show it.
     fun show(message: Message, crew: List<Member>, groups: List<Group>) {
@@ -55,7 +88,7 @@ class MessageNotifier(private val context: Context) {
 
     /** While the app is on screen its own banner shows this. */
     @SuppressLint("MissingPermission")
-    fun callStarted(call: Call, crew: List<Member>, groups: List<Group>) {
+    fun callStarted(call: Call, crew: List<Member>, groups: List<Group>, silent: Boolean = false) {
         if (appVisible.value) return
         val group = groups.find { it.chat == call.chat } ?: return
         fun open(join: Boolean) = PendingIntent.getActivity(
@@ -73,6 +106,7 @@ class MessageNotifier(private val context: Context) {
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(open(join = false))
                 .addAction(0, "Join", open(join = true))
+                .setSilent(silent)
                 .setAutoCancel(true)
                 .build(),
         )
@@ -80,18 +114,18 @@ class MessageNotifier(private val context: Context) {
 
     /** Rings over the lock screen, or shows Decline and Answer above other apps. The sound is [ringPhone]. */
     @SuppressLint("MissingPermission")
-    fun ringing(ring: Ring) {
+    fun ringing(name: String, text: String) {
         fun open(accept: Boolean) = PendingIntent.getActivity(
             context, if (accept) 1 else 2,
             Intent(context, RingActivity::class.java).putExtra(RingActivity.EXTRA_ACCEPT, accept),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val caller = Person.Builder().setName(personName(ring.chat)).setImportant(true).build()
+        val caller = Person.Builder().setName(name).setImportant(true).build()
         manager.notify(
             RING_NOTIFICATION_ID,
             NotificationCompat.Builder(context, RING_CHANNEL)
                 .setSmallIcon(R.drawable.ic_phone_fill)
-                .setContentText("Incoming private call")
+                .setContentText(text)
                 .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, ShiftService.declineCall(context), open(true)))
                 .setFullScreenIntent(open(false), true)
                 .setContentIntent(open(false))
@@ -150,6 +184,8 @@ class MessageNotifier(private val context: Context) {
         private const val RING_NOTIFICATION_ID = 5
         private const val MISSED_NOTIFICATION_ID = 6
         private const val LOST_NOTIFICATION_ID = 7
+        private const val ALERT_CHANNEL = "alerts"
+        private const val ALERT_NOTIFICATION_ID = 8
         val appVisible = MutableStateFlow(false)
         const val EXTRA_CHAT = "chat"
         private const val CHANNEL = "messages"

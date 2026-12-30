@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -86,6 +87,64 @@ test("only the owner edits the team, and every phone sees it", async () => {
   assert.equal((await call(jo, "POST", "/teams/join", { token: ashaPhone.latest.team.team.token })).status, 200);
 });
 
+test("co-owners help run the team, but only the owner chooses them", async () => {
+  const { sam, asha, ben, team } = newTeam();
+  const role = (by: Login, who: Login, value: string) => call(by, "PATCH", `/team/members/${who.id}`, { role: value });
+  const ashaPhone = await phone(asha);
+  assert.equal((await role(asha, asha, "owner")).status, 403);
+  assert.equal((await role(sam, asha, "boss")).status, 400);
+  assert.equal((await role(sam, sam, "member")).status, 400, "a team always has an owner");
+  assert.equal((await role(sam, newTeam().ben, "co-owner")).status, 404, "someone in another team");
+  assert.deepEqual((await role(sam, asha, "co-owner")).body.coOwners, [asha.id]);
+  await ashaPhone.until(() => ashaPhone.latest.team?.team.coOwners[0] === asha.id);
+
+  assert.equal((await call(asha, "PATCH", "/team", { name: "River", description: "" })).status, 200);
+  assert.equal((await call(asha, "POST", "/team/token")).status, 200);
+  assert.equal((await role(asha, ben, "co-owner")).status, 403);
+  assert.equal((await call(asha, "DELETE", "/team")).status, 403);
+  assert.equal((await call(asha, "DELETE", `/team/members/${sam.id}`)).status, 403);
+  await role(sam, ben, "co-owner");
+  assert.equal((await call(asha, "DELETE", `/team/members/${ben.id}`)).status, 403, "not another co-owner");
+  await role(sam, ben, "member");
+  assert.equal((await call(ben, "POST", "/team/token")).status, 403);
+  assert.equal((await call(asha, "DELETE", `/team/members/${ben.id}`)).status, 200);
+
+  assert.equal((await role(sam, asha, "owner")).status, 200);
+  const now = store.teamOf(asha.id)!;
+  assert.deepEqual([now.owner, now.coOwners], [asha.id, [sam.id]], "the old owner stays as a co-owner");
+  assert.equal((await call(sam, "DELETE", "/team")).status, 403);
+  assert.equal(store.teamOf(asha.id)?.id, team.id);
+});
+
+test("a co-owner takes over before someone who joined earlier", async () => {
+  const { sam, asha, ben } = newTeam();
+  await call(sam, "PATCH", `/team/members/${ben.id}`, { role: "co-owner" });
+  await call(sam, "DELETE", `/team/members/${sam.id}`);
+  const team = store.teamOf(asha.id)!;
+  assert.deepEqual([team.owner, team.coOwners], [ben.id, []]);
+});
+
+test("the laptop can replace a lost owner while the server runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "intercomm-"));
+  const shared = new Store(join(dir, "intercomm.db"));
+  const [sam, asha] = [shared.addCrew("Sam"), shared.addCrew("Asha")];
+  const team = shared.createTeam(sam.id, "Stage", "");
+  shared.addMember(asha.id, team.id);
+  assert.equal(shared.changedElsewhere(), false);
+  const run = spawn(process.execPath, ["scripts/make-owner.ts"], { env: { ...process.env, DATA_DIR: dir } });
+  run.stdin.end("2\n");
+  let said = "";
+  run.stdout.on("data", (data) => (said += data));
+  assert.deepEqual(await once(run, "close"), [0, null]);
+  assert.match(said, /1\. Sam, owner[^]*2\. Asha \([^]*Asha now owns Stage/);
+  const now = shared.teamOf(asha.id)!;
+  assert.deepEqual([now.owner, now.coOwners], [asha.id, []]);
+  assert.equal(shared.changedElsewhere(), true, "so that phones are told");
+  assert.equal(shared.changedElsewhere(), false);
+  shared.close();
+  rmSync(dir, { recursive: true });
+});
+
 test("a removed phone loses everything at once and can't come back", async () => {
   const { sam, asha, ben, team } = newTeam();
   const group = randomUUID();
@@ -162,7 +221,7 @@ test("an older database gets owners", () => {
   made.addMember(asha.id, team.id);
   made.close();
   const old = new DatabaseSync(path); // Back to version 2, after its creator had left.
-  old.exec("PRAGMA foreign_keys = OFF; ALTER TABLE teams DROP COLUMN owner; PRAGMA user_version = 2;");
+  old.exec("PRAGMA foreign_keys = OFF; ALTER TABLE teams DROP COLUMN owner; ALTER TABLE memberships DROP COLUMN co_owner; DROP TABLE alert_replies; DROP TABLE alerts; DROP TABLE got_marks; DROP TABLE read_marks; PRAGMA user_version = 2;");
   old.prepare("DELETE FROM memberships WHERE crew_id = ?").run(sam.id);
   old.close();
   const now = new Store(path);

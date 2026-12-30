@@ -14,8 +14,8 @@ android {
         minSdk = 26
         // Moving to 37 requires requesting ACCESS_LOCAL_NETWORK at runtime.
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.8.0"
+        versionCode = 22
+        versionName = "0.14.0"
     }
     // Every release must be signed with the same key, or phones refuse the update. Keep a copy of both files.
     val key = rootProject.file("keystore.properties")

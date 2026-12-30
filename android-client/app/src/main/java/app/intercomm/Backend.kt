@@ -20,15 +20,20 @@ data class Team(
     val id: String, val name: String, val description: String, val token: String,
     /** Who may change the team. Empty when saved by an older version of the app. */
     val owner: String = "",
+    /** Chosen by the owner. They may edit the team, get a new token and remove ordinary members. */
+    val coOwners: List<String> = emptyList(),
 ) {
+    fun managedBy(crewId: String) = crewId == owner || crewId in coOwners
+
     fun toJson(): JSONObject =
         JSONObject().put("id", id).put("name", name).put("description", description).put("token", token)
-            .put("owner", owner)
+            .put("owner", owner).put("coOwners", JSONArray(coOwners))
 
     companion object {
         fun parse(json: JSONObject) = Team(
             json.getString("id"), json.getString("name"), json.getString("description"), json.getString("token"),
             json.optString("owner"),
+            json.optJSONArray("coOwners")?.let { ids -> List(ids.length(), ids::getString) }.orEmpty(),
         )
     }
 }
@@ -113,6 +118,11 @@ object Backend {
 
     suspend fun deleteTeam(server: String, login: Login) {
         call(server, "DELETE", "/team", login = login)
+    }
+
+    /** [role] is "owner", "co-owner" or "member". */
+    suspend fun setRole(server: String, login: Login, crewId: String, role: String) {
+        call(server, "PATCH", "/team/members/$crewId", JSONObject().put("role", role), login)
     }
 
     /** Leaves the team when [crewId] is this phone's own. */

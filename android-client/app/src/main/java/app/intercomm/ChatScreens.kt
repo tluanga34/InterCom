@@ -139,7 +139,9 @@ private fun ChatPage(
         ) {
             items(newestFirst, key = { it.id }) { message ->
                 val sender = shift.crew.find { it.id == message.sender }?.name ?: "Someone"
-                MessageBubble(message, mine = message.sender == me, sender, shift)
+                val group = shift.groups.find { it.chat == message.chat }
+                val delivery = if (message.sender == me) shift.marks.status(message, me, group) else ""
+                MessageBubble(message, mine = message.sender == me, sender, shift, delivery)
             }
         }
         MessageBox("Message $name", onSend)
@@ -147,7 +149,7 @@ private fun ChatPage(
 }
 
 @Composable
-private fun MessageBubble(message: Message, mine: Boolean, sender: String, shift: ShiftState) {
+private fun MessageBubble(message: Message, mine: Boolean, sender: String, shift: ShiftState, delivery: String) {
     val side = if (mine) Alignment.End else Alignment.Start
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(4.dp), side) {
         val context = LocalContext.current
@@ -170,13 +172,30 @@ private fun MessageBubble(message: Message, mine: Boolean, sender: String, shift
         )
         if (mine) {
             val status = when {
-                message.seq != null -> "Delivered"
+                message.seq != null -> delivery
                 message.error != null -> "Not sent. ${message.error}"
                 shift.live && shift.on -> "Sending"
                 shift.on -> "Waiting for Wi-Fi, sends by itself"
                 else -> "Sends when you're on shift"
             }
             Text(status, style = body(14.sp, if (message.error == null) Ink.Dim else Ink.Warning))
+        }
+    }
+}
+
+private val QUICK_REPLIES = listOf("On my way", "Done", "Need help")
+
+/** One tap sends it. Hidden while typing. */
+@Composable
+private fun QuickReplies(onSend: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        QUICK_REPLIES.forEach { reply ->
+            val shape = RoundedCornerShape(14.dp)
+            Box(
+                Modifier.weight(1f).heightIn(min = 46.dp).clip(shape).border(2.dp, Ink.Outline, shape)
+                    .clickable(onClickLabel = "Send", role = Role.Button) { onSend(reply) },
+                Alignment.Center,
+            ) { Text(reply, maxLines = 1, style = body(16.sp, weight = FontWeight.SemiBold)) }
         }
     }
 }
@@ -191,6 +210,7 @@ private fun MessageBox(hint: String, onSend: (String) -> Unit) {
     }
     val shape = RoundedCornerShape(16.dp)
     val style = body(17.sp)
+    if (text.isEmpty()) QuickReplies(onSend)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
         BasicTextField(
             value = text, onValueChange = { text = it.take(2000) },

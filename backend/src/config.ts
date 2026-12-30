@@ -32,7 +32,7 @@ export function lanAddresses(): { name: string; address: string }[] {
 /** LAN_IP wins. Otherwise use the only adapter, and refuse to guess between several. */
 export function chooseLanIp(override: string | undefined, candidates: { name: string; address: string }[]): string {
   if (override) return override;
-  const real = candidates.filter((c) => !/vEthernet|WSL|Docker|VirtualBox|VMware|Tailscale|VPN/i.test(c.name));
+  const real = candidates.filter((c) => !/vEthernet|WSL|Docker|VirtualBox|VMware|Tailscale|VPN|^(br-|veth|virbr|vmnet|vboxnet|tun|wg)/i.test(c.name));
   if (real.length === 1) return real[0]!.address;
   const list = candidates.map((c) => `  ${c.address}  (${c.name})`).join("\n") || "  none found";
   throw new Error(`Can't tell which network the phones use. Set LAN_IP to one of:\n${list}`);
@@ -43,6 +43,7 @@ export function livekitConfig(lanIp: string, s: Secrets): string {
   return JSON.stringify(
     {
       port: 7880,
+      logging: { level: "warn" }, // Otherwise it logs each of our requests, one every second.
       bind_addresses: [lanIp],
       rtc: {
         tcp_port: 7881,

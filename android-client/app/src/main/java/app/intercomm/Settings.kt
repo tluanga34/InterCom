@@ -22,6 +22,21 @@ class Settings(context: Context) {
         set(value) = prefs.edit {
             putString("login", value?.run { JSONObject().put("id", id).put("secret", secret).put("name", name).toString() })
         }
+    /** See [tellAboutLeaving]. */
+    var leaving: List<Leave>
+        get() = prefs.getString("leaving", null)?.let { JSONArray(it) }?.let { all ->
+            List(all.length()) { i ->
+                all.getJSONObject(i).run {
+                    Leave(getString("server"), Login(getString("id"), getString("secret"), getString("name")))
+                }
+            }
+        }.orEmpty()
+        set(value) = prefs.edit {
+            val all = value.map { (server, login) ->
+                JSONObject().put("server", server).put("id", login.id).put("secret", login.secret).put("name", login.name)
+            }
+            putString("leaving", JSONArray(all).toString())
+        }
     var team: Team?
         get() = prefs.getString("team", null)?.let { Team.parse(JSONObject(it)) }
         set(value) = prefs.edit { putString("team", value?.toJson()?.toString()) }
@@ -43,6 +58,22 @@ class Settings(context: Context) {
     var crew: List<Member>
         get() = prefs.getString("crew", null)?.let { Member.parseAll(JSONArray(it)) }.orEmpty()
         set(value) = prefs.edit { putString("crew", Member.toJson(value).toString()) }
+
+    /** Who has got and read what, to show before the server answers. */
+    var marks: Marks
+        get() = prefs.getString("marks", null)?.let { Marks.parse(JSONObject(it)) } ?: Marks()
+        set(value) = prefs.edit { putString("marks", value.toJson().toString()) }
+
+    var testCall: TestCall?
+        get() = prefs.getString("testCall", null)?.let { JSONObject(it) }?.run {
+            TestCall(getString("id"), getLong("due"), getLong("rangAt"), getBoolean("locked"), getBoolean("worked"))
+        }
+        set(value) = prefs.edit {
+            val json = value?.run {
+                JSONObject().put("id", id).put("due", due).put("rangAt", rangAt).put("locked", locked).put("worked", worked)
+            }
+            putString("testCall", json?.toString())
+        }
 
     var groups: List<Group>
         get() = prefs.getString("groups", null)?.let { Group.parseAll(JSONArray(it)) }.orEmpty()

@@ -24,10 +24,10 @@ app
     startDiscovery(address);
     startBackups(store, process.env.BACKUP_DIR ?? join(dataDir, "backups"));
     startKeepAwake(() => app.anyoneOnShift());
-    console.log(`\nServer address: ${address}\nPhones can download the app from http://${address}\n`);
+    console.log(`\nServer address: ${address}\nPhones can download the app from http://${address}\nSee who is connected at http://${address}/status (on this laptop only)\n`);
   });
 
-// start.cmd starts it again, on the laptop's new address.
+// pm2 starts it again, on the laptop's new address.
 if (process.env.INTERCOMM_RESTARTS) {
   let missing = 0;
   setInterval(() => {

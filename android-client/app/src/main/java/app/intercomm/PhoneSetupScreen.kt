@@ -6,9 +6,13 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
+import android.telephony.TelephonyManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.background
@@ -33,6 +37,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
 
 /** What each brand adds on top of Android, which an app can neither check nor change. */
 enum class Brand(val title: String, val steps: List<String>) {
@@ -46,8 +51,9 @@ enum class Brand(val title: String, val steps: List<String>) {
     Vivo(
         "On vivo and iQOO phones",
         listOf(
-            "Turn on Autostart.", "Allow high background power use, under Battery.",
-            "Under Permissions, allow showing on the lock screen and background pop-ups.", LOCK_IN_RECENTS,
+            "Search the phone's settings for Autostart and turn it on for InterComm.",
+            "Search for background power and allow high use.",
+            "If listed, allow showing on the lock screen and background pop-ups.", LOCK_IN_RECENTS,
         ),
     ),
     Oppo(
@@ -76,61 +82,137 @@ enum class Brand(val title: String, val steps: List<String>) {
 
 private const val LOCK_IN_RECENTS = "Open recent apps and lock InterComm there."
 
-class SetupCheck(val name: String, val allowed: Boolean, val onAllow: () -> Unit)
+class SetupCheck(
+    val name: String, val allowed: Boolean, val good: String = "Allowed", val bad: String = "Not allowed yet",
+    val action: String = "Allow", val optional: Boolean = false, val onAllow: () -> Unit,
+)
+
+/** The optional checks that aren't done. While there are any, the main screen reminds them. */
+fun phoneSetupLeft(context: Context) = checks(context, {}, {}).filter { it.optional && !it.allowed }.map { it.name }
+
+/** From the main screen or its menu. */
+@Composable
+fun PhoneSetup(onBack: () -> Unit, onTest: () -> Unit) = PhoneSetup(onBack, first = false, onTest, onDone = onBack)
+
+/** Before anything else on a new phone. */
+@Composable
+fun FirstPhoneSetup(onDone: () -> Unit) = PhoneSetup(onBack = {}, first = true, onTest = {}, onDone)
 
 @Composable
-fun PhoneSetup(onBack: () -> Unit) {
+private fun PhoneSetup(onBack: () -> Unit, first: Boolean, onTest: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     var shown by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { shown++ } // Back from Android's settings.
+    LaunchedEffect(Unit) {
+        while (true) { // Wi-Fi takes a moment to connect.
+            delay(1_000)
+            shown++
+        }
+    }
     // Android stops asking after two refusals, so then open the settings instead.
-    val ask = rememberLauncherForActivityResult(RequestPermission()) { if (it) shown++ else openAppSettings(context) }
+    val askMicrophone = rememberLauncherForActivityResult(RequestPermission()) {
+        if (it) {
+            shown++
+        } else { // Only system apps may open the microphone's own page.
+            Toast.makeText(context, "Tap Permissions, then Microphone", Toast.LENGTH_LONG).show()
+            openAppSettings(context)
+        }
+    }
+    val askNotifications = rememberLauncherForActivityResult(RequestPermission()) {
+        if (it) shown++ else openNotificationSettings(context)
+    }
+    val checks = key(shown) { checks(context, askMicrophone::launch, askNotifications::launch) }
     PhoneSetupScreen(
-        key(shown) { checks(context, ask::launch) }, Brand.of(Build.MANUFACTURER), onBack,
-        onSettings = { openAppSettings(context) },
+        checks, Brand.of(Build.MANUFACTURER), onBack,
+        onSettings = {
+            // On vivo these aren't on the app's own page, so people search for them.
+            if (Brand.of(Build.MANUFACTURER) == Brand.Vivo) open(context, Intent(AndroidSettings.ACTION_SETTINGS))
+            else openAppSettings(context)
+        },
         onDone = {
             Settings(context).phoneSetupDone = true
-            onBack()
+            onDone()
         },
+        first = first, onTest = onTest,
     )
 }
 
 @SuppressLint("InlinedApi")
-private fun checks(context: Context, ask: (String) -> Unit): List<SetupCheck> {
+private fun checks(
+    context: Context, askMicrophone: (String) -> Unit, askNotifications: (String) -> Unit,
+): List<SetupCheck> {
     fun allowed(permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     val notifications = context.getSystemService(NotificationManager::class.java)
     val name = context.packageName
     return listOf(
-        SetupCheck("Microphone", allowed(Manifest.permission.RECORD_AUDIO)) { ask(Manifest.permission.RECORD_AUDIO) },
+        SetupCheck("Connect to Wi-Fi", onWifi(context), "Connected", "Not connected", "Connect") {
+            open(context, Intent(AndroidSettings.ACTION_WIFI_SETTINGS))
+        },
+        SetupCheck("Turn off mobile data", !mobileDataOn(context), "Off", "Still on", "Turn off", optional = true) {
+            open(context, Intent(AndroidSettings.ACTION_NETWORK_OPERATOR_SETTINGS), Intent(AndroidSettings.ACTION_WIRELESS_SETTINGS))
+        },
+        SetupCheck("Microphone", allowed(Manifest.permission.RECORD_AUDIO)) {
+            askMicrophone(Manifest.permission.RECORD_AUDIO)
+        },
         SetupCheck("Notifications", notifications.areNotificationsEnabled()) {
             if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS)) {
-                ask(Manifest.permission.POST_NOTIFICATIONS)
+                askNotifications(Manifest.permission.POST_NOTIFICATIONS)
             } else {
-                open(context, Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, name))
+                openNotificationSettings(context)
             }
         },
         SetupCheck(
             "Run in the background", context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(name),
+            optional = true,
         ) { askToRunInBackground(context) },
         SetupCheck(
             "Calls over the lock screen", Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent(),
+            optional = true,
         ) { open(context, Intent(AndroidSettings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:$name".toUri())) },
     )
+}
+
+@Suppress("DEPRECATION") // Its replacement only tells about changes.
+private fun onWifi(context: Context): Boolean {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    return manager.allNetworks.any {
+        manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+}
+
+/** Without a SIM card the switch can still be on, but does nothing. */
+@Suppress("DEPRECATION")
+private fun mobileDataOn(context: Context): Boolean {
+    val phone = context.getSystemService(TelephonyManager::class.java) ?: return false
+    if ((0 until phone.phoneCount).all { phone.getSimState(it) == TelephonyManager.SIM_STATE_ABSENT }) return false
+    return try {
+        phone.isDataEnabled
+    } catch (_: SecurityException) { // Some phones may refuse to say.
+        false
+    }
 }
 
 private fun openAppSettings(context: Context) = open(
     context, Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
 )
 
-private fun open(context: Context, page: Intent) {
-    runCatching { context.startActivity(page) } // A few phones leave out some of these pages.
+private fun openNotificationSettings(context: Context) = open(
+    context,
+    Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName),
+)
+
+/** Opens the first of [pages] that this phone has. A few phones leave some out. */
+private fun open(context: Context, vararg pages: Intent) {
+    pages.any { runCatching { context.startActivity(it) }.isSuccess }
 }
 
-/** Screen 12. */
+/** Screen 12, and screens 0 and 0b the [first] time. */
 @Composable
 fun PhoneSetupScreen(
     checks: List<SetupCheck>, brand: Brand, onBack: () -> Unit, onSettings: () -> Unit, onDone: () -> Unit,
+    first: Boolean = false, onTest: () -> Unit = {},
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         Column(
@@ -139,8 +221,15 @@ fun PhoneSetupScreen(
             Arrangement.SpaceBetween,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                PageHeader("Phone setup", null, onBack)
-                Column { checks.forEach { CheckRow(it) } }
+                if (first) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PageTitle("Set up your phone", 36.sp)
+                        Text("So calls reach you, even when it's locked.", style = body(16.sp, Ink.Dim))
+                    }
+                } else {
+                    PageHeader("Phone setup", null, onBack)
+                }
+                Column { checks.forEach { CheckRow(it, first) } }
                 Column {
                     Text(brand.title, style = heading(26.sp))
                     Text("Names can differ a little on your phone.", style = body(15.sp, Ink.Dim))
@@ -154,28 +243,34 @@ fun PhoneSetupScreen(
             }
             Column(Modifier.padding(top = 18.dp), Arrangement.spacedBy(14.dp)) {
                 OutlineButton("Open settings", Ink.Outline, Ink.Text, onClick = onSettings)
-                WideButton("Done", onClick = onDone)
+                if (first) {
+                    WideButton("Continue", busy = !checks.all { it.allowed || it.optional }, onClick = onDone)
+                } else {
+                    OutlineButton("Test a call", Ink.Outline, Ink.Text, onClick = onTest)
+                    WideButton("Done", onClick = onDone)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CheckRow(check: SetupCheck) {
+private fun CheckRow(check: SetupCheck, first: Boolean) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             RowName(check.name)
-            if (check.allowed) Text("Allowed", style = body(15.sp, Ink.OnShift))
-            else Text("Not allowed yet", style = body(15.sp, Ink.Warning))
+            if (check.allowed) Text(check.good, style = body(15.sp, Ink.OnShift))
+            else if (first && check.optional) Text("${check.bad}, optional", style = body(15.sp, Ink.Dim))
+            else Text(check.bad, style = body(15.sp, Ink.Warning))
         }
         if (!check.allowed) {
             val shape = RoundedCornerShape(14.dp)
             Box(
                 Modifier.heightIn(min = 46.dp).clip(shape).border(2.dp, Ink.Outline, shape)
                     .clickable(role = Role.Button, onClick = check.onAllow)
-                    .semantics { contentDescription = "Allow ${check.name}" }.padding(horizontal = 16.dp),
+                    .semantics { contentDescription = if (check.action == "Allow") "Allow ${check.name}" else check.name }.padding(horizontal = 16.dp),
                 Alignment.Center,
-            ) { Text("Allow", style = heading(19.sp)) }
+            ) { Text(check.action, style = heading(19.sp)) }
         }
     }
     Divider()

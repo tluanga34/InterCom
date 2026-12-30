@@ -41,7 +41,7 @@ test("follows who is in each call, and shows only calls you can join", async () 
   rooms[key] = [asha.id];
   rooms[`group:${lights}`] = [lena.id];
   assert.deepEqual((await calls.refresh()).sort(), [key, `group:${lights}`].sort());
-  assert.deepEqual(calls.for(asha.id), [{ chat: key, seconds: 60, startedBy: asha.id, people: [asha.id] }]);
+  assert.deepEqual(calls.for(asha.id), [{ chat: key, seconds: 60, startedBy: asha.id, people: [asha.id], statuses: {} }]);
   assert.equal(calls.for(sam.id).length, 2);
   assert.deepEqual(await calls.refresh(), [], "nothing changed");
 
@@ -57,6 +57,42 @@ test("follows who is in each call, and shows only calls you can join", async () 
   rooms[key] = [];
   assert.deepEqual(await calls.refresh(), [key]);
   assert.deepEqual(calls.for(asha.id), []);
+
+  rooms[key] = [sam.id]; // LiveKit still has the old room.
+  await calls.refresh();
+  assert.deepEqual([calls.for(asha.id)[0]?.seconds, calls.for(asha.id)[0]?.startedBy], [0, sam.id], "a new call");
+});
+
+test("passes on what the phones that aren't in the call say", async () => {
+  const { rooms, media } = fake();
+  const calls = new Calls(store, media);
+  const key = `group:${sound}`;
+  const statuses = () => calls.for(asha.id)[0]?.statuses;
+  assert.equal(calls.report(key, sam.id, "ringing"), false, "no call yet");
+  rooms[key] = [asha.id];
+  await calls.refresh();
+  assert.equal(calls.report(key, sam.id, "ringing"), true);
+  assert.equal(calls.report(key, sam.id, "ringing"), false, "not news");
+  assert.equal(calls.report(key, sam.id, "anything"), false);
+  assert.equal(calls.report(key, asha.id, "declined"), false, "she is in the call");
+  assert.deepEqual(statuses(), { [sam.id]: "ringing" });
+
+  rooms[key] = [asha.id, sam.id];
+  await calls.refresh();
+  assert.deepEqual(statuses(), {});
+  rooms[key] = [asha.id];
+  await calls.refresh();
+  assert.deepEqual(statuses(), { [sam.id]: "left" });
+  calls.report(key, sam.id, "busy");
+  assert.deepEqual(statuses(), { [sam.id]: "busy" });
+  calls.report(key, sam.id, "none");
+  assert.deepEqual(statuses(), { [sam.id]: "left" });
+
+  rooms[key] = [];
+  await calls.refresh();
+  rooms[key] = [asha.id];
+  await calls.refresh();
+  assert.deepEqual(statuses(), {}, "a new call starts afresh");
 });
 
 test("takes people out of the call when they leave the group", async () => {

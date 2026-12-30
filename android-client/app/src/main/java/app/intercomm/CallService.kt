@@ -56,6 +56,8 @@ data class CallState(
     /** [SystemClock.elapsedRealtime] when this phone first connected, or 0. */
     val joinedAt: Long = 0,
     val micOn: Boolean = false,
+    /** The microphone is on only until they let go. */
+    val holding: Boolean = false,
     val speakerOn: Boolean = false,
     val me: Person? = null,
     val others: List<Person> = emptyList(),
@@ -384,7 +386,14 @@ class CallService : LifecycleService() {
             context.stopService(intent(context))
         }
 
-        fun toggleMic() = mutableState.update { it.copy(micOn = !it.micOn) }
+        fun toggleMic() = mutableState.update { it.copy(micOn = !it.micOn, holding = false) }
+
+        /** Hold to talk. Does nothing if the microphone was already on. */
+        fun talk(on: Boolean) = mutableState.update {
+            if (on && it.inCall && !it.micOn) it.copy(micOn = true, holding = true)
+            else if (!on && it.holding) it.copy(micOn = false, holding = false)
+            else it
+        }
 
         fun toggleSpeaker(context: Context) {
             context.startService(intent(context, ACTION_TOGGLE_SPEAKER))
