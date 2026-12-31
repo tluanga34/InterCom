@@ -34,6 +34,14 @@ server. The folder is called `local-chat`; the app is InterComm.
 - `Messages.kt`: the Room database, with unsent messages. `Settings.kt`: everything else that is saved.
 - `*Screen.kt` and `*Screens.kt`: the Compose screens. `RingActivity`: calls and alerts over the lock screen.
 
+## Building the app on a new computer
+- Install JDK 21 and set `JAVA_HOME`, and install the Android SDK with platform 37.2. Gradle comes with `gradlew`.
+- Create `android-client/local.properties` with the SDK's folder, such as `sdk.dir=C\:/Users/<name>/AppData/Local/Android/Sdk`.
+- Run the first build and tests online and without `--offline`, so that Gradle can download what it needs.
+- For releases, copy `release.jks` and `keystore.properties` into `android-client/` from the private copy. Never make a new
+  key: phones refuse updates signed with another one. Tests and debug builds don't need these files.
+- For the server, follow `backend/README.md`.
+
 ## Checks
 Backend, in `backend/`: `npm run typecheck` and `npm test`.
 
