@@ -20,19 +20,20 @@ If it can't tell which network to use, set `LAN_IP`, for example in PowerShell:
 `$env:LAN_IP = "192.168.0.10"; npm start`
 
 ## At the venue
-1. On a new laptop, run `npm run windows-setup` once and accept Windows' question. It does the two things pm2 can't do
-   on Windows: open the firewall for phones on the same network, and run `npm start` when you sign in.
-   `npm run windows-remove` undoes both.
-2. Keep the laptop plugged in with the lid open. InterComm stops Windows from sleeping by itself while anyone is on
+1. On a new laptop, run `npm run windows-setup` once and accept Windows' question. It opens the firewall for
+   phones on the same network. `npm run windows-remove` closes it again.
+2. Run `npm start` yourself after each time you restart the laptop or sign in again. `pm2 status` shows whether the
+   server is running.
+3. Keep the laptop plugged in with the lid open. InterComm stops Windows from sleeping by itself while anyone is on
    shift and for 30 minutes after, but closing the lid still puts it to sleep.
-3. Use either `npm start` or `npm run dev`, not both: they need the same ports. Run `npm run stop` before `npm run dev`.
+4. Use either `npm start` or `npm run dev`, not both: they need the same ports. Run `npm run stop` before `npm run dev`.
 
 ## Ubuntu
 Works on Ubuntu 22.04 or newer. The commands above are the same, except `windows-setup`:
 1. Install Node 24 (from nodejs.org or with nvm; Ubuntu's own package is too old). While online, run
    `npm install -g pm2`, `npm install` and `npm run setup`. Don't copy `node_modules/` or `bin/` from Windows.
 2. Run `npm start`.
-3. Start at boot: run `pm2 startup`, run the `sudo` command it prints, then run `pm2 save`.
+3. Only if you want it to start at boot: run `pm2 startup`, run the `sudo` command it prints, then run `pm2 save`.
 4. If the firewall is on (`sudo ufw status`), open the ports, with your router's own network in place of this one:
    `sudo ufw allow proto tcp from 192.168.0.0/24 to any port 7880,7881,8080`
    `sudo ufw allow proto udp from 192.168.0.0/24 to any port 7882,7883`

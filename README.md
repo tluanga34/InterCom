@@ -28,9 +28,11 @@ cd backend
 npm install -g pm2
 npm install
 npm run setup          # downloads the voice server, LiveKit
-npm run windows-setup  # Windows only: opens the firewall, and starts the server when you sign in
+npm run windows-setup  # Windows only: opens the firewall for the crew's phones
 npm start              # connect to the crew's Wi-Fi first
 ```
+
+Run `npm start` again each time the laptop has been restarted. `npm run stop` stops the server.
 
 [`backend/README.md`](backend/README.md) has the details: a fixed address for the laptop, Ubuntu, the firewall, backups,
 and what to do if the owner's phone is lost.
