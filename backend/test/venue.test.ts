@@ -90,7 +90,7 @@ test("offers the app for download", async () => {
   const elements = [{ versionCode: 12, versionName: "1.2.0", outputFile: "app-release.apk" }];
   writeFileSync(join(apps, "output-metadata.json"), JSON.stringify({ elements }));
   assert.deepEqual(await (await fetch(`${base}/app`)).json(), { release: { code: 12, name: "1.2.0", size: apk.length } });
-  assert.match(await (await fetch(base)).text(), /Version 1\.2\.0, 3 MB/);
+  assert.match(await (await fetch(base)).text(), /Version 1\.2\.0, 3 MB, for 64-bit phones with Android 8 or newer/);
   const got = await fetch(`${base}/intercomm.apk`);
   assert.ok(Buffer.from(await got.arrayBuffer()).equals(apk));
   assert.equal((await fetch(`${base}/output-metadata.json`)).status, 404);

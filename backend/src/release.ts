@@ -40,7 +40,7 @@ export function serveDownload(req: IncomingMessage, res: ServerResponse, dir: st
   const release = find(dir);
   if (req.url === "/") {
     const body = release
-      ? `<p>Version ${release.name.replace(/[^\w. -]/g, "")}, ${Math.round(release.size / 1e6)} MB, for Android 8 and newer.</p>
+      ? `<p>Version ${release.name.replace(/[^\w. -]/g, "")}, ${Math.round(release.size / 1e6)} MB, for 64-bit phones with Android 8 or newer.</p>
 <a href="/intercomm.apk">Download</a><ol><li>Open the downloaded file.</li><li>If Android asks, allow this browser to
 install apps.</li><li>Open InterComm and scan your team's QR code.</li></ol>`
       : "<p>The app isn't on this server yet. Ask whoever runs it.</p>";
