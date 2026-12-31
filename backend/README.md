@@ -78,8 +78,10 @@ Phones sign up once with `POST /crew`, then send `Authorization: Bearer <id>.<se
 - `GET /me`, `PATCH /me` `{name}`: the crew member and their team.
 - `POST /teams` `{name, description?}`: create a team and join it.
 - `POST /teams/join` `{token}`: join a team.
-- `PATCH /team` `{name, description}`, `POST /team/token` (a new token), `DELETE /team`: owner only.
-- `DELETE /team/members/:crewId`: leave, or remove someone (owner only). Removing ends their login and changes the token.
+- `PATCH /team` `{name, description}`, `POST /team/token` (a new token): owner and co-owners.
+- `DELETE /team`: owner only.
+- `PATCH /team/members/:crewId` `{role}`: owner only. `role` is `owner`, `co-owner` or `member`. An owner who hands over the team becomes a co-owner.
+- `DELETE /team/members/:crewId`: leave, or remove someone (owner and co-owners, but only the owner can remove a co-owner). Removing ends their login and changes the token.
 - `GET /team/crew`: the team, your groups, and everyone in the team with status `on`, `away` (out of range) or `off`.
 - `POST /groups` `{id, name, members}`: create a group. The phone chooses the id, so repeating it is safe.
 - `PATCH /groups/:id` `{name}`, `DELETE /groups/:id`: owner only.

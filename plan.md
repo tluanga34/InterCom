@@ -15,11 +15,11 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 - **Backend:** Node.js 24 + TypeScript, `node:sqlite`, WebSocket.
 - **Voice:** self-hosted LiveKit with `use_external_ip: false` and `node_ip` set to a fixed LAN address.
 - **Android:** Kotlin, Jetpack Compose, LiveKit Android SDK, Room for history and unsent messages.
-- **Talking:** group and private voice calls with mute and unmute. Hold to talk is not a priority and is out of the first version.
+- **Talking:** group and private voice calls with mute and unmute. Group calls also have hold to talk (added in phase 9).
 - **Teams:** anyone can create a team in the app, or join by QR code or typed token.
 - **Groups:** only the owner, at first the creator, can rename or delete a group or remove someone. Any member can add crew or leave.
 - **Main screen:** one searchable list of groups and crew, an on/off shift switch, no tabs yet.
-- **Group calls:** Call group, or Join if one is running. Starting one shows a banner, not a full-screen ring.
+- **Group calls:** Call group, or Join if one is running. Starting one rings everyone in the group who is on shift. Anyone already in a call, or being called, gets a banner instead (changed in version 0.11.0).
 - **Private calls:** full-screen incoming call with Accept and Decline.
 - **Message sync:** increasing server-side message numbers; phones request everything after the last one they have.
 
