@@ -54,7 +54,9 @@ The database is copied to `data/backups/` at each start and every hour. The last
 14 days. Set `BACKUP_DIR` to use another disk, such as a USB stick, which also covers losing the laptop.
 
 To restore: stop the server, move `intercomm.db`, `intercomm.db-wal` and `intercomm.db-shm` out of `data/`, copy a backup
-to `data/intercomm.db`, and start the server.
+to `data/intercomm.db`, and start the server. Copy the file as it is: the server sees that it's a backup and skips
+ahead in its message numbers, so that phones don't miss new messages. Anything sent after the backup was made is gone
+from the server, but stays on the phones that already had it.
 
 ## If the owner's phone is lost
 Co-owners can still edit the team, change the token and remove ordinary members. To choose a new owner, run

@@ -58,6 +58,19 @@ const GROUP_COLOURS = 6;
 /** After this an alert ends by itself. */
 export const ALERT_MS = 30 * 60_000;
 
+/**
+ * Moves the next message number up to the time in milliseconds. After a restore the numbers would otherwise
+ * repeat ones that phones already have, and phones skip those. The time is ahead of any number used before,
+ * even when the same backup is restored twice. Does nothing to a new database.
+ */
+const SKIP_USED_NUMBERS = `
+  INSERT INTO sqlite_sequence (name, seq)
+    SELECT 'messages', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'messages');
+  UPDATE sqlite_sequence SET seq = MAX(seq, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+    WHERE name = 'messages' AND EXISTS (SELECT 1 FROM crew);`;
+/** The application_id of a backup. A database in use has 0. */
+const BACKUP_MARK = 1;
+
 /** Each entry moves the database up one version. Never edit one that has been released: add another. */
 const MIGRATIONS = [
   `CREATE TABLE crew (
@@ -112,6 +125,9 @@ const MIGRATIONS = [
    CREATE TABLE read_marks (
      chat TEXT NOT NULL, crew_id TEXT NOT NULL REFERENCES crew(id), seq INTEGER NOT NULL, PRIMARY KEY (chat, crew_id)
    ) STRICT;`,
+
+  // Backups from before this version have no mark, so this covers restoring one of them.
+  SKIP_USED_NUMBERS,
 ];
 
 // No 0, O, 1, I or L, because crew read these out and type them.
@@ -143,15 +159,25 @@ export class Store {
     MIGRATIONS.slice(version).forEach((sql, i) =>
       this.transaction(() => this.db.exec(`${sql} PRAGMA user_version = ${version + i + 1};`)),
     );
+    const { application_id: mark } = this.db.prepare("PRAGMA application_id").get() as { application_id: number };
+    if (mark === BACKUP_MARK) {
+      this.transaction(() => this.db.exec(`${SKIP_USED_NUMBERS} PRAGMA application_id = 0;`));
+    }
   }
 
   close(): void {
     this.db.close();
   }
 
-  /** Makes a complete copy while in use. The file must not exist yet. */
+  /** Makes a complete copy while in use, marked as a backup. The file must not exist yet. */
   copyTo(path: string): void {
     this.db.prepare("VACUUM INTO ?").run(path);
+    const copy = new DatabaseSync(path);
+    try {
+      copy.exec(`PRAGMA application_id = ${BACKUP_MARK};`);
+    } finally {
+      copy.close();
+    }
   }
 
   /** The secret is returned once and only its hash is kept. */

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { backUp } from "../src/backups.ts";
@@ -32,6 +33,45 @@ test("backs up hourly, thins out old copies, and a copy can be used", () => {
   assert.equal(copy.findCrew(sam.id, sam.secret)?.name, "Sam");
   copy.close();
   store.close();
+});
+
+test("phones get every new message after a backup is restored, even twice", async () => {
+  const store = new Store(join(dir, "before.db"));
+  const sam = store.addCrew("Sam");
+  const ana = store.addCrew("Ana");
+  const team = store.createTeam(sam.id, "Stage", "");
+  store.addMember(ana.id, team.id);
+  const chat = `pair:${[sam.id, ana.id].sort().join(":")}`;
+  const say = (to: Store, text: string) => to.addMessage(`${text}-message-id-0001`, chat, sam.id, text).message.seq;
+  assert.equal(say(store, "first"), 1, "a new database starts at 1");
+  const backup = join(dir, "backup.db");
+  store.copyTo(backup);
+  // As made by older versions, which didn't mark their backups.
+  const old = join(dir, "old.db");
+  store.copyTo(old);
+  const raw = new DatabaseSync(old);
+  raw.exec("PRAGMA application_id = 0; PRAGMA user_version = 5;");
+  raw.close();
+  let last = 0;
+  for (let i = 0; i < 5; i++) last = say(store, `lost${i}`);
+  assert.equal(last, 6, "making a backup doesn't change the numbers in use");
+  store.close();
+
+  for (const [name, from] of [["one", backup], ["two", backup], ["three", old]] as const) {
+    await new Promise((done) => setTimeout(done, 20));
+    const path = join(dir, `${name}.db`);
+    copyFileSync(from, path);
+    let restored = new Store(path);
+    const seq = say(restored, name);
+    assert.ok(seq > last && Number.isSafeInteger(seq), `${name}: ${seq} is after ${last}`);
+    assert.deepEqual(restored.messagesAfter(ana.id, last, 200).map((m) => m.text), [name]);
+    assert.equal(restored.markRead(ana.id, chat, seq), seq);
+    restored.close();
+    restored = new Store(path);
+    last = say(restored, `${name}-restarted`);
+    assert.equal(last, seq + 1, "only the first start after a restore skips numbers");
+    restored.close();
+  }
 });
 
 test("offers the app for download", async () => {
