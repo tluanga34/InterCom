@@ -16,6 +16,7 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 - **Backend:** Node.js 24 + TypeScript, `node:sqlite`, WebSocket.
 - **Voice:** self-hosted LiveKit with `use_external_ip: false` and `node_ip` set to a fixed LAN address.
 - **Android:** Kotlin, Jetpack Compose, LiveKit Android SDK, Room for history and unsent messages.
+- **Android only (decided 2027-01-01):** no iPhone app. iOS restricts what InterComm depends on: staying connected and ringing in the background without internet, and installing from the laptop. Crew with iPhones use a spare or cheap 64-bit Android phone, which needs no SIM.
 - **Talking:** group and private voice calls with mute and unmute. Group calls also have hold to talk (added in phase 9).
 - **Teams:** anyone can create a team in the app, or join by QR code or typed token.
 - **Groups:** only the owner, at first the creator, can rename or delete a group or remove someone. Any member can add crew or leave.
