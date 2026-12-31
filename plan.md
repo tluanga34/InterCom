@@ -4,8 +4,9 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 
 ## App screens: strict guideline
 **Build the screens to match this design: https://claude.ai/artifact/7MzbhB7YRZ6yWwbWeEw3ym**
-- Match its layout, wording, colours, type, sizes and navigation. Don't add, remove or rearrange anything without approval.
-- If something can't be built as drawn, or a screen isn't drawn, stop and agree the design first. Then update the design before the code.
+- Match its layout, wording, colours, type, sizes and navigation. Don't add, remove or rearrange anything that is drawn without approval.
+- If a screen isn't drawn, add it to the design, build it, then report what was added. No approval is needed (decided 2026-12-30).
+- If something can't be built as drawn, update the design before the code, and report the change.
 - Names, groups, messages, tokens and the QR pattern in it are samples.
 - Screens: 0 Set up your phone (0b Ready to continue), 1 Your name, 2 Join your team (2a Scan QR code, 2b Server not found, 2c Wrong token, 2d No longer in the team), 3 Create team, 4 Invite your crew, 5 Main screen, 5b Group call alert, 5c You are out of range, 5d Someone off shift, 5e No one else yet, 5f Microphone not allowed, 5g New messages, 5h Main screen during a call, 5i Team menu, 5j Update ready, 5k Set up this phone, 5l Alert going on, 6 Group, 6b Private chat, 6c Group with a call in progress, 6d Group members, 6e Add crew, 6f Edit group, 6g Leave group, 6h Chat during a call, 7 New group, 8 Group call, ringing (8b Everyone joined, 8c Bigger group, 8d Holding to talk), 9 Incoming call, 9b Incoming during a group call, 9c Incoming group call, 10 Private call, 10b Calling, 11 Team members (11b Remove someone, 11c Edit team, 11d New team token, 11e Leave team, 11f Delete team, 11g Manage someone, 11h Hand over the team, 11i Leave team while out of range), 12 Phone setup (12b Test a call, 12c Ringing, 12d It works, 12e It didn't ring, 12f Waiting), 13 Alert everyone (13b Received, 13c Who's on it), 14 Server status.
 
@@ -31,7 +32,7 @@ Goal: LAN-only team chat and voice calls for crews on Android phones, with no in
 - Targeting Android 17 requires the local network runtime permission.
 
 ## Build phases
-Each phase ships the app and backend parts together and ends with a check on real phones. Screens not drawn yet must be designed and approved before their phase starts.
+Each phase ships the app and backend parts together and ends with a check on real phones. Screens not drawn yet are added to the design before they are built.
 
 ### Phase 1: Voice test (screen 8)
 - **App:** one fixed group call with mute, speaker and leave; foreground service; Wi-Fi binding; test log. Replace hold to talk in the draft code, then compile it for the first time.

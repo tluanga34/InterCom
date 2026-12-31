@@ -1,3 +1,5 @@
+> The original idea, kept for history. `plan.md` has the current decisions.
+
 ### Problem
 Communication with crew members can be challenging in a poor cellular signal venue. Having a wifi isn't guaranteed either. Walkie talkie can be great but add another device to deal with.
 
